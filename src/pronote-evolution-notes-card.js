@@ -1,1 +1,433 @@
+/*
+ * pronote-evolution-notes-card.js
+ * Carte Home Assistant : liste des notes Pronote (intégration hass-pronote, delphiki >= 2.0)
+ * Même principe que pronote-evolution-moyennes-card : choix de période, barre min/max/classe.
+ *
+ * Exemple :
+ *   type: custom:pronote-evolution-notes-card
+ *   child: pronote_nom_prenom
+ *   default_period: current      # ou trimestre_1, trimestre_2...
+ *   max_items: 8                 # 0 = tout afficher
+ *   show_legend: true
+ *   ok_threshold: 10             # en dessous (sur 20) : rouge
+ *   show_version: false          # true = affiche la version en bas de la carte
+ */
 
+const PNC_VERSION = '0.1.0';
+
+const pncN = (s) => parseFloat(String(s).replace(',', '.'));
+const pncFr = (x, d = 1) => (isNaN(x) ? '–' : x.toFixed(d).replace('.', ','));
+const pncFrAuto = (x) => (isNaN(x) ? '–' : String(Math.round(x * 100) / 100).replace('.', ','));
+const pncCap = (s) =>
+  String(s).toLowerCase().replace(/(^|[\s\-&.'’])([a-zà-ÿ])/g, (m, a, b) => a + b.toUpperCase());
+const pncPretty = (k) => String(k).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+const pncEsc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pncPct = (v) => Math.max(0, Math.min(100, (v / 20) * 100));
+const pncDate = (iso) => {
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(iso || '');
+  return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+};
+
+class PronoteNotesCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._period = null;
+    this._sig = '';
+    this._expanded = false;
+  }
+
+  static getConfigElement() {
+    return document.createElement('pronote-evolution-notes-card-editor');
+  }
+
+  static getStubConfig(hass) {
+    const id = Object.keys(hass.states).find((e) => /^sensor\..+_overall_average$/.test(e));
+    const child = id ? id.replace(/^sensor\./, '').replace(/_overall_average$/, '') : 'pronote_nom_prenom';
+    return { child, default_period: 'current' };
+  }
+
+  setConfig(config) {
+    let child = config.child;
+    if (!child && config.entity) {
+      const m = String(config.entity).match(/^sensor\.(.+?)_grades(_.+)?$/);
+      if (m) child = m[1];
+    }
+    if (!child) throw new Error('Renseigne "child" (ex. pronote_nom_prenom)');
+    this._config = {
+      default_period: 'current',
+      show_legend: true,
+      max_items: 8,
+      ok_threshold: 10,
+      ...config,
+      child,
+    };
+    this._period = this._config.default_period || 'current';
+    this._expanded = false;
+    this._sig = '';
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._config) return;
+    const sig = this._signature(hass);
+    if (sig !== this._sig) {
+      this._sig = sig;
+      this._render();
+    }
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  getGridOptions() {
+    return { columns: 12, rows: 'auto' };
+  }
+
+  _ids() {
+    const c = this._config.child;
+    const ids = [`sensor.${c}_current_period`, `sensor.${c}_grades`, `sensor.${c}_averages`];
+    const pg = `sensor.${c}_grades_`;
+    const pa = `sensor.${c}_averages_`;
+    Object.keys(this._hass.states).forEach((id) => {
+      if (id.startsWith(pg) || id.startsWith(pa)) ids.push(id);
+    });
+    return ids;
+  }
+
+  _signature(hass) {
+    return (
+      this._ids()
+        .map((id) => (hass.states[id] ? hass.states[id].last_updated : '-'))
+        .join('|') +
+      '#' +
+      this._period +
+      '#' +
+      this._expanded
+    );
+  }
+
+  _previousPeriods() {
+    const prefix = `sensor.${this._config.child}_grades_`;
+    return Object.keys(this._hass.states)
+      .filter((id) => id.startsWith(prefix))
+      .map((id) => {
+        const key = id.slice(prefix.length);
+        const st = this._hass.states[id];
+        return {
+          key,
+          gradesId: id,
+          label: st.attributes.period_name || pncPretty(key),
+        };
+      })
+      .sort((a, b) => a.key.localeCompare(b.key, 'fr', { numeric: true }));
+  }
+
+  // Couleur de matière récupérée des capteurs "averages" (si disponible)
+  _subjectColors() {
+    const c = this._config.child;
+    const map = {};
+    const pa = `sensor.${c}_averages`;
+    Object.keys(this._hass.states).forEach((id) => {
+      if (id !== pa && !id.startsWith(pa + '_')) return;
+      const list = this._hass.states[id].attributes.averages || [];
+      list.forEach((a) => {
+        if (a.subject && a.background_color) map[String(a.subject).trim().toLowerCase()] = a.background_color;
+      });
+    });
+    return map;
+  }
+
+  // Rouge : sous la moyenne (ok_threshold /20) ; orange : sous la moyenne de la classe ; vert sinon
+  _tone(v, cls) {
+    const o = Number(this._config.ok_threshold);
+    if (v < (isNaN(o) ? 10 : o)) return 'var(--error-color, #dc2626)';
+    if (!isNaN(cls) && v < cls) return 'var(--warning-color, #d97706)';
+    return 'var(--success-color, #16a34a)';
+  }
+
+  _row(g, colors) {
+    const raw = String(g.grade ?? '').trim();
+    const val = pncN(raw);
+    let of = pncN(g.out_of);
+    if (isNaN(of) || of <= 0) of = pncN(g.default_out_of);
+    if (isNaN(of) || of <= 0) of = 20;
+    const k = 20 / of; // ramène tout sur 20 pour les barres
+    const dot = colors[String(g.subject || '').trim().toLowerCase()] || '#888';
+    const numeric = !isNaN(val);
+
+    const cls = pncN(g.class_average);
+    const mn = pncN(g.min);
+    const mx = pncN(g.max);
+    const hasBand = !isNaN(mn) && !isNaN(mx);
+    const tone = numeric ? this._tone(val * k, cls * k) : 'var(--secondary-text-color)';
+
+    const parts = [];
+    if (!isNaN(mn)) parts.push(`min ${pncFrAuto(mn)}`);
+    if (!isNaN(cls)) {
+      const d = numeric ? Math.round((val - cls) * 100) / 100 : NaN;
+      parts.push(`classe ${pncFr(cls, 2)}${isNaN(d) ? '' : ` (${d >= 0 ? '+' : ''}${pncFrAuto(d)})`}`);
+    }
+    if (!isNaN(mx)) parts.push(`max ${pncFrAuto(mx)}`);
+    const coef = pncN(g.coefficient);
+    if (!isNaN(coef) && coef !== 1) parts.push(`coef ${pncFrAuto(coef)}`);
+    if (g.is_bonus) parts.push('bonus');
+    if (g.is_optionnal) parts.push('optionnelle');
+
+    const meta = [pncDate(g.date), g.comment ? pncEsc(g.comment) : ''].filter(Boolean).join(' · ');
+
+    return `
+      <div class="row">
+        <div class="line">
+          <span class="subject"><i style="background:${pncEsc(dot)}"></i>${pncEsc(pncCap(g.subject || ''))}</span>
+          <span class="val"><b style="color:${tone}">${pncEsc(numeric ? pncFrAuto(val) : raw || '–')}</b>${
+            numeric ? `<span class="mut">/${pncFrAuto(of)}</span>` : ''
+          }</span>
+        </div>
+        <div class="meta">${meta}</div>
+        ${
+          numeric
+            ? `<div class="track">
+                ${hasBand ? `<div class="band" style="left:${pncPct(mn * k)}%;width:${Math.max(0, pncPct(mx * k) - pncPct(mn * k))}%"></div>` : ''}
+                <div class="fill" style="width:${pncPct(val * k)}%;background:${tone}"></div>
+                ${!isNaN(cls) ? `<div class="tick cls" title="Moyenne de la classe" style="left:calc(${pncPct(cls * k)}% - 1px)"></div>` : ''}
+                ${!isNaN(mn) ? `<div class="tick min" title="Note la plus basse" style="left:${pncPct(mn * k)}%"></div>` : ''}
+                ${!isNaN(mx) ? `<div class="tick max" title="Note la plus haute" style="left:calc(${pncPct(mx * k)}% - 2px)"></div>` : ''}
+              </div>`
+            : ''
+        }
+        <div class="sub">${parts.join(' · ')}</div>
+      </div>`;
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    const h = this._hass;
+    const c = this._config.child;
+    const cur = {
+      key: 'current',
+      gradesId: `sensor.${c}_grades`,
+      label: h.states[`sensor.${c}_current_period`]?.state || 'Période en cours',
+    };
+    const prev = this._previousPeriods();
+    const all = [...prev, cur];
+    const sel = all.find((p) => p.key === this._period) || cur;
+
+    const st = h.states[sel.gradesId];
+    const list = ((st && st.attributes.grades) || [])
+      .slice()
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+    // Le nombre réel de notes est l'état du capteur ; l'attribut "grades" peut être tronqué
+    const stateN = parseInt(st && st.state, 10);
+    const total = !isNaN(stateN) && stateN >= list.length ? stateN : list.length;
+
+    const max = Number(this._config.max_items) || 0;
+    const shown = max > 0 && !this._expanded ? list.slice(0, max) : list;
+    const hidden = list.length - shown.length;
+    const colors = this._subjectColors();
+
+    const chips =
+      all.length > 1
+        ? `<div class="chips">${all
+            .map(
+              (p) =>
+                `<button class="chip ${p.key === sel.key ? 'on' : ''}" data-p="${pncEsc(p.key)}">${pncEsc(p.label)}</button>`
+            )
+            .join('')}</div>`
+        : '';
+
+    const legend = this._config.show_legend
+      ? `<div class="legend">
+          <span><i class="lg fill"></i>note</span>
+          <span><i class="lg band"></i>min–max</span>
+          <span><i class="lg cls"></i>classe</span>
+          <span><i class="lg min"></i>la plus basse</span>
+          <span><i class="lg max"></i>la plus haute</span>
+        </div>`
+      : '';
+
+    const more =
+      max > 0 && list.length > max
+        ? `<button class="more" id="more">${
+            this._expanded ? 'Réduire' : `Voir tout (${hidden} de plus)`
+          }</button>`
+        : '';
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display:block; }
+        ha-card { padding: 14px 16px 10px; overflow: hidden; contain: paint; isolation: isolate; }
+        .mut { color: var(--secondary-text-color); }
+        .head { display:flex; align-items:center; justify-content:space-between; cursor:pointer; min-height:28px; }
+        .title { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:500; }
+        .title ha-icon { --mdc-icon-size:20px; color:var(--secondary-text-color); }
+        .title small { font-size:13px; font-weight:400; color:var(--secondary-text-color); }
+        .count { display:inline-flex; align-items:center; gap:4px; font-size:13px; font-weight:500; color:var(--primary-color); }
+        .count ha-icon { --mdc-icon-size:14px; }
+        .chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 8px; }
+        .chip { font:inherit; font-size:12px; padding:4px 10px; border-radius:999px; cursor:pointer;
+                border:1px solid var(--divider-color); background:transparent; color:var(--secondary-text-color); }
+        .chip.on { background:var(--primary-color); border-color:var(--primary-color); color:var(--text-primary-color, #fff); }
+        .row { padding:8px 0; border-top:1px solid var(--divider-color); }
+        .line { display:flex; justify-content:space-between; align-items:center; font-size:14px; }
+        .subject { display:flex; align-items:center; gap:8px; }
+        .subject i { width:8px; height:8px; border-radius:50%; display:inline-block; flex:none; }
+        .val b { font-size:22px; font-weight:600; }
+        .val .mut { font-size:14px; }
+        .meta { font-size:12px; color:var(--secondary-text-color); margin:2px 0 0 16px; }
+        .meta:empty { display:none; }
+        .track { position:relative; height:10px; border-radius:5px; margin:8px 0 4px; background:var(--secondary-background-color, rgba(128,128,128,.12)); }
+        .track .band { position:absolute; top:0; height:10px; border-radius:5px; background:rgba(128,128,128,.55); }
+        .track .fill { position:absolute; top:3px; height:4px; border-radius:2px; left:0; }
+        .tick { position:absolute; width:2px; }
+        .tick.cls { top:-2px; height:14px; background:var(--primary-text-color); }
+        .tick.min { top:0; height:10px; background:var(--error-color, #dc2626); }
+        .tick.max { top:0; height:10px; background:var(--primary-color, #03a9f4); }
+        .sub { font-size:12px; color:var(--secondary-text-color); }
+        .more { display:block; width:100%; margin:4px 0 2px; padding:8px; font:inherit; font-size:13px; cursor:pointer;
+                border:none; border-top:1px solid var(--divider-color); background:transparent; color:var(--primary-color); }
+        .legend { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:6px; padding-top:10px; border-top:1px solid var(--divider-color);
+                  font-size:12px; color:var(--secondary-text-color); }
+        .lg { display:inline-block; vertical-align:middle; margin-right:5px; }
+        .lg.fill { width:12px; height:4px; border-radius:2px; background:var(--success-color, #16a34a); }
+        .lg.band { width:12px; height:8px; border-radius:3px; background:rgba(128,128,128,.55); }
+        .lg.cls { width:2px; height:10px; background:var(--primary-text-color); }
+        .lg.min { width:2px; height:10px; background:var(--error-color, #dc2626); }
+        .lg.max { width:2px; height:10px; background:var(--primary-color, #03a9f4); }
+        .empty { padding:16px 0 6px; color:var(--secondary-text-color); font-size:14px; }
+        .version { margin-top:6px; text-align:right; font-size:10px; line-height:1.2; color:var(--disabled-text-color, var(--secondary-text-color)); opacity:.65; user-select:none; }
+      </style>
+      <ha-card>
+        <div class="head" id="head">
+          <div class="title">
+            <ha-icon icon="mdi:clipboard-text"></ha-icon>
+            <span>Notes</span>
+            ${all.length > 1 ? '' : `<small>· ${pncEsc(sel.label)}</small>`}
+          </div>
+          <div class="count">${total} note${total > 1 ? 's' : ''}${
+            total > list.length ? `&nbsp;<span class="mut">(${list.length} affichées)</span>` : ''
+          }</div>
+        </div>
+        ${chips}
+        ${
+          list.length
+            ? `${shown.map((g) => this._row(g, colors)).join('')}${more}${legend}`
+            : `<div class="empty">Aucune note pour cette période.</div>`
+        }
+        ${this._config.show_version === true ? `<div class="version">v${pncEsc(PNC_VERSION)}</div>` : ''}
+      </ha-card>`;
+
+    this.shadowRoot.querySelectorAll('.chip').forEach((el) =>
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._period = el.dataset.p;
+        this._expanded = false;
+        this._sig = '';
+        this._render();
+      })
+    );
+    const moreBtn = this.shadowRoot.getElementById('more');
+    if (moreBtn) {
+      moreBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._expanded = !this._expanded;
+        this._sig = '';
+        this._render();
+      });
+    }
+    this.shadowRoot.getElementById('head').addEventListener('click', () => {
+      this.dispatchEvent(
+        new CustomEvent('hass-more-info', {
+          bubbles: true,
+          composed: true,
+          detail: { entityId: sel.gradesId },
+        })
+      );
+    });
+  }
+}
+
+class PronoteNotesCardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    this._render();
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (this._form) this._form.hass = hass;
+    if (first) this._render();
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    if (!this._form) {
+      this._form = document.createElement('ha-form');
+      this._form.addEventListener('value-changed', (ev) => {
+        ev.stopPropagation();
+        this._config = ev.detail.value;
+        this.dispatchEvent(
+          new CustomEvent('config-changed', { detail: { config: this._config }, bubbles: true, composed: true })
+        );
+      });
+      this.appendChild(this._form);
+
+      // Schéma construit une seule fois pour ne pas perdre le focus pendant la saisie
+      const states = this._hass.states;
+      const children = Object.keys(states)
+        .filter((id) => /^sensor\..+_overall_average$/.test(id))
+        .map((id) => id.replace(/^sensor\./, '').replace(/_overall_average$/, ''));
+      const child = this._config.child || children[0] || '';
+      const prefix = `sensor.${child}_grades_`;
+      const periodOpts = [{ value: 'current', label: 'Période en cours' }].concat(
+        Object.keys(states)
+          .filter((id) => id.startsWith(prefix))
+          .map((id) => {
+            const key = id.slice(prefix.length);
+            return { value: key, label: states[id].attributes.period_name || pncPretty(key) };
+          })
+      );
+      const labels = {
+        child: 'Enfant (préfixe des capteurs)',
+        default_period: 'Période par défaut',
+        max_items: 'Notes affichées (0 = toutes)',
+        show_legend: 'Afficher la légende',
+        ok_threshold: 'Seuil rouge (en dessous de, /20)',
+        show_version: 'Afficher la version',
+      };
+      this._form.schema = [
+        {
+          name: 'child',
+          selector: { select: { mode: 'dropdown', custom_value: true, options: children.map((v) => ({ value: v, label: v })) } },
+        },
+        { name: 'default_period', selector: { select: { mode: 'dropdown', options: periodOpts } } },
+        { name: 'max_items', selector: { number: { min: 0, max: 100, step: 1, mode: 'box' } } },
+        { name: 'show_legend', selector: { boolean: {} } },
+        { name: 'ok_threshold', selector: { number: { min: 0, max: 20, step: 0.5, mode: 'box' } } },
+        { name: 'show_version', selector: { boolean: {} } },
+      ];
+      this._form.computeLabel = (s) => labels[s.name] || s.name;
+    }
+    this._form.hass = this._hass;
+    this._form.data = this._config;
+  }
+}
+
+customElements.define('pronote-evolution-notes-card', PronoteNotesCard);
+customElements.define('pronote-evolution-notes-card-editor', PronoteNotesCardEditor);
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: 'pronote-evolution-notes-card',
+  name: 'Pronote – Notes',
+  description: 'Liste des notes par période avec min, max et moyenne de classe',
+  preview: false,
+});
+
+console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:#03a9f4;color:#fff', 'background:#333;color:#fff');
