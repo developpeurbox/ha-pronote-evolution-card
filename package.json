@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Cartes Lovelace pour l'intégration hass-pronote (notes, moyennes, devoirs, messagerie, absences et retards, onglets)",
+  "description": "Carte Lovelace pour l'intégration hass-pronote (notes, moyennes, devoirs, messagerie, absences et retards, onglets)",
   "scripts": {
     "build": "node scripts/build.mjs"
   }
