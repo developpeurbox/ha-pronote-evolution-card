@@ -1,0 +1,75 @@
+name: Release
+
+# Se déclenche quand le bundle ou la version changent sur main
+# (donc quand tu bumps "version" dans package.json et que tu commites dist/).
+# "Run workflow" est aussi disponible.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dist/ha-pronote-evolution-card.js"
+      - "package.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Lire la version dans package.json
+        id: version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ -z "$VERSION" ]; then
+            echo "Version introuvable dans package.json"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Vérifier que le tag n'existe pas déjà
+        id: check
+        run: |
+          if git rev-parse "v${{ steps.version.outputs.version }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Vérifier la syntaxe et que dist/ est à jour
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          for f in src/*.js; do node --check "$f"; done
+          npm run build
+          if [ -n "$(git status --porcelain dist/)" ]; then
+            echo "::error::dist/ n'est pas à jour. Lance 'npm run build' puis commite dist/."
+            exit 1
+          fi
+
+      - name: Préparer les notes (description du commit)
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          # Description étendue du dernier commit (sans la ligne de titre)
+          git log -1 --pretty=format:'%b' > RELEASE_NOTES.md
+          # Si la description est vide, on met un texte par défaut
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "Version ${{ steps.version.outputs.version }}" > RELEASE_NOTES.md
+          fi
+
+      - name: Créer le tag + la release
+        if: steps.check.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }}
+          body_path: RELEASE_NOTES.md
+          files: dist/ha-pronote-evolution-card.js
