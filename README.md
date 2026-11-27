@@ -1,6 +1,18 @@
-# Pronote Evolution (ha-pronote-evolution-card)
+# Pronote Evolution
 
-Cartes Lovelace pour Home Assistant, destinées à l'intégration [hass-pronote](https://github.com/delphiki/hass-pronote) (delphiki, version 2.0 ou plus). Elles affichent les données Pronote des enfants : notes, moyennes, devoirs, messagerie, absences et retards.
+Pronote Evolution — Cartes HACS (tableau de bord) pour Home Assistant.
+
+[![PayPal](https://img.shields.io/badge/paypal-me-blue.svg?style=for-the-badge&color=purple&logo=paypal&logoColor=ccc&link=https%3A%2F%2Fpaypal.me%2Fhlaissus%2F5)](https://paypal.me/hlaissus/5)
+[![GitHub Release](https://img.shields.io/github/v/release/developpeurbox/ha-pronote-evolution-card?style=for-the-badge&color=blue)](https://github.com/developpeurbox/ha-pronote-evolution-card/releases)
+[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge&color=blue)](https://github.com/hacs/integration)
+[![Community Forum](https://img.shields.io/badge/community-forum-brightgreen.svg?style=for-the-badge&color=pink)](https://forum.hacf.fr/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge)](https://github.com/developpeurbox/ha-pronote-evolution-card/blob/main/LICENSE)
+
+![Téléchargements](https://img.shields.io/github/downloads/developpeurbox/ha-pronote-evolution-card/total?label=T%C3%A9l%C3%A9chargements)
+[![Validation HACS](https://github.com/developpeurbox/ha-pronote-evolution-card/actions/workflows/validate.yml/badge.svg)](https://github.com/developpeurbox/ha-pronote-evolution-card/actions/workflows/validate.yml)
+[![CI](https://github.com/developpeurbox/ha-pronote-evolution-card/actions/workflows/ci.yml/badge.svg)](https://github.com/developpeurbox/ha-pronote-evolution-card/actions/workflows/ci.yml)
+
+Cartes personnalisées pour Home Assistant permettant de suivre les données Pronote de la famille (notes, moyennes, devoirs, messagerie, absences et retards, onglets), à partir de l'intégration [hass-pronote](https://github.com/delphiki/hass-pronote) (version 2.0 ou plus).
 
 ## 🎴 Les cartes
 
@@ -21,7 +33,7 @@ Cartes Lovelace pour Home Assistant, destinées à l'intégration [hass-pronote]
 ### 🧩 Avec HACS (recommandé)
 
 1. HACS → menu ⋮ → **Dépôts personnalisés**.
-2. Ajoute l'URL de ce dépôt, catégorie **Tableau de bord** (Dashboard).
+2. Ajoute `https://github.com/developpeurbox/ha-pronote-evolution-card`, catégorie **Tableau de bord** (Dashboard).
 3. Télécharge **Pronote Evolution**, puis recharge la page.
 
 HACS ajoute normalement la ressource tout seul. Si ce n'est pas le cas, ajoute-la à la main (Paramètres → Tableaux de bord → ⋮ → Ressources) :
