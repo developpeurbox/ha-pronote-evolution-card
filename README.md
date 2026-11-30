@@ -18,11 +18,11 @@ Cartes personnalisées pour Home Assistant permettant de suivre les données Pro
 
 | Type | Rôle | Éditeur visuel |
 |---|---|---|
-| 🗂️ `custom:pronote-evolution-tabs-card` | Sélecteur d'enfants, résumé et onglets qui regroupent les autres cartes | oui |
+| 🗂️ `custom:pronote-evolution-tabs-card` | Sélecteur (enfants et vues), résumé et onglets qui regroupent les autres cartes, badge de non lus | oui |
 | 📝 `custom:pronote-evolution-notes-card` | Liste des notes par période (min, max, moyenne de classe) | oui |
 | 📊 `custom:pronote-evolution-moyennes-card` | Moyennes par matière, par période | oui |
-| ✉️ `custom:pronote-evolution-messagerie-card` | Informations et sondages, écran de lecture, marquage « lu » | non (YAML) |
-| 📒 `custom:pronote-evolution-devoirs-card` | Devoirs à faire, popup avec texte complet et pièces jointes | non (YAML) |
+| ✉️ `custom:pronote-evolution-messagerie-card` | Informations, sondages et discussions, écran de lecture, marquage « lu » | oui |
+| 📒 `custom:pronote-evolution-devoirs-card` | Devoirs à faire, popup avec texte complet et pièces jointes | oui |
 | ⏰ `custom:pronote-evolution-absences-retards-card` | Absences et retards, par période (T1, T2, Tout) | oui |
 
 > 🧱 **Les cartes sont indépendantes.** Chacune fonctionne seule, avec ses propres capteurs : tu peux n'en utiliser qu'une, sans les autres.
@@ -84,7 +84,7 @@ ok_threshold: 10
 
 ```yaml
 type: custom:pronote-evolution-devoirs-card
-entity: sensor.pronote_nom_prenom_homework
+child: pronote_nom_prenom   # ou entity: sensor.pronote_nom_prenom_homework
 title: Devoirs à faire    # facultatif
 max_days: 4               # nombre de jours affichés (case décochée)
 show_all: false           # état initial de la case « tout afficher »
@@ -97,15 +97,23 @@ type: custom:pronote-evolution-messagerie-card
 title: Messagerie
 max_items: 5
 default_child: all        # all ou le nom d'un enfant
+show_discussions: true    # false = masquer les discussions
+default_filter: all       # all | messages | discussions
 children:
-  - name: Enfant 1        # facultatif (sinon le surnom Pronote)
-    entity: sensor.pronote_nom_enfant1_information_and_surveys
-    messages_entity: sensor.pronote_nom_enfant1_discussions   # facultatif
-  - name: Enfant 2
-    entity: sensor.pronote_nom_enfant2_information_and_surveys
+  - child: pronote_nom_enfant1   # préfixe des capteurs, comme pour les autres cartes
+    name: Enfant 1               # facultatif (sinon le surnom Pronote)
+  - child: pronote_nom_enfant2
 ```
 
-Le bouton « Marquer comme lu » appelle l'action `pronote.mark_as_read` (réglable avec `mark_as_read_service` et `mark_as_read_data`, voir l'en-tête de `src/pronote-evolution-messagerie-card.js`).
+Pour un seul enfant, `child: pronote_nom_enfant1` à la racine suffit. L'ancienne syntaxe `entity: sensor.…_information_and_surveys` reste acceptée.
+
+La carte affiche les informations et sondages **et** les discussions. Le capteur des discussions est détecté automatiquement (`sensor.pronote_…_discussions`, `…_messagerie`, ou tout capteur du même enfant qui porte l'attribut `discussions`) ; sinon ajoute `messages_entity: sensor.xxx` dans l'enfant. Si rien n'est trouvé, la carte l'indique en bas.
+
+- **Filtres** : « Tout / Messages / Discussions » sont toujours affichés, avec le nombre d'éléments et une pastille de non lus.
+- **Conversation** : un clic sur une discussion l'ouvre, avec les messages de l'enfant à droite. Le capteur ne fournit que les derniers messages de chaque discussion : la carte indique combien de messages plus anciens ne sont pas disponibles.
+- **Marquer comme lu** : le bouton « Lu ✓ » appelle l'action `pronote.mark_as_read` (`kind`, `key`, `read`, `acknowledge`) pour les informations comme pour les discussions. Pour une information qui demande un accusé de réception, il est envoyé en même temps. Réglable avec `mark_as_read_service` et `mark_as_read_data` (voir l'en-tête de `src/pronote-evolution-messagerie-card.js`).
+
+> Les discussions et l'action `pronote.mark_as_read` avec `kind` nécessitent une version de hass-pronote qui fournit le capteur « Discussions » (testé avec 2.8.0-messagerie.1).
 
 ### ⏰ Absences et retards
 
@@ -139,6 +147,10 @@ tabs:
 ```
 
 `${name}`, `${slug}` et les variables `vars` sont remplacés dans toute la configuration. Toutes les options (résumé, badges, couleurs…) sont décrites en tête de `src/pronote-evolution-tabs-card.js` et dans l'éditeur visuel.
+
+- **Sélecteur (enfants et vues)** : chaque entrée est une pastille, soit un enfant avec ses onglets, soit une vue à carte unique (ex. une pastille « Messages » avec `card:`).
+- **Badge de non lus automatique** : une pastille ou un onglet dont la carte est la carte messagerie affiche le nombre de non lus (informations non lues + discussions non lues). `badge: false` le masque, un `badge:` explicite reste prioritaire, et `debug: true` détaille le calcul dans la console.
+- **Éditeur** : les réglages d'affichage (onglet par défaut, icônes des onglets, version) sont séparés de la personnalisation (design et couleurs).
 
 > `show_version` d'une carte à onglets n'affiche pas la version des cartes qu'elle contient : chaque carte a sa propre option.
 
