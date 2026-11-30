@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- `pronote-evolution-tabs-card` : un `badge:` avec `unread: true` accepte aussi des préfixes d'enfant (ex. `pronote_nom_prenom`) en plus des entités
+- Nom affiché dans HACS : « Pronote Card Évolution » (le nom du dépôt et des cartes ne change pas)
+
 ## 0.2.0
 
 - `pronote-evolution-messagerie-card` (0.2.1) : discussions (liste, conversation, filtres Tout / Messages / Discussions avec compteurs), configuration par `child`, éditeur visuel, bouton « lu » compatible avec `pronote.mark_as_read` (`kind`), marquage des discussions

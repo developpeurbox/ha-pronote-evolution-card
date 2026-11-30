@@ -1,6 +1,6 @@
-# Pronote Evolution
+# Pronote Card Évolution
 
-Pronote Evolution — Cartes HACS (tableau de bord) pour Home Assistant.
+Pronote Card Évolution — Cartes HACS (tableau de bord) pour Home Assistant.
 
 [![PayPal](https://img.shields.io/badge/paypal-me-blue.svg?style=for-the-badge&color=purple&logo=paypal&logoColor=ccc&link=https%3A%2F%2Fpaypal.me%2Fhlaissus%2F5)](https://paypal.me/hlaissus/5)
 [![GitHub Release](https://img.shields.io/github/v/release/developpeurbox/ha-pronote-evolution-card?style=for-the-badge&color=blue)](https://github.com/developpeurbox/ha-pronote-evolution-card/releases)
@@ -34,7 +34,7 @@ Cartes personnalisées pour Home Assistant permettant de suivre les données Pro
 
 1. HACS → menu ⋮ → **Dépôts personnalisés**.
 2. Ajoute `https://github.com/developpeurbox/ha-pronote-evolution-card`, catégorie **Tableau de bord** (Dashboard).
-3. Télécharge **Pronote Evolution**, puis recharge la page.
+3. Télécharge **Pronote Card Évolution**, puis recharge la page.
 
 HACS ajoute normalement la ressource tout seul. Si ce n'est pas le cas, ajoute-la à la main (Paramètres → Tableaux de bord → ⋮ → Ressources) :
 
@@ -149,7 +149,7 @@ tabs:
 `${name}`, `${slug}` et les variables `vars` sont remplacés dans toute la configuration. Toutes les options (résumé, badges, couleurs…) sont décrites en tête de `src/pronote-evolution-tabs-card.js` et dans l'éditeur visuel.
 
 - **Sélecteur (enfants et vues)** : chaque entrée est une pastille, soit un enfant avec ses onglets, soit une vue à carte unique (ex. une pastille « Messages » avec `card:`).
-- **Badge de non lus automatique** : une pastille ou un onglet dont la carte est la carte messagerie affiche le nombre de non lus (informations non lues + discussions non lues). `badge: false` le masque, un `badge:` explicite reste prioritaire, et `debug: true` détaille le calcul dans la console.
+- **Badge de non lus automatique** : une pastille ou un onglet dont la carte est la carte messagerie affiche le nombre de non lus (informations non lues + discussions non lues). `badge: false` le masque, un `badge:` explicite reste prioritaire (avec `unread: true`, il accepte des entités ou des préfixes d'enfant comme `pronote_nom_prenom`), et `debug: true` détaille le calcul dans la console.
 - **Éditeur** : les réglages d'affichage (onglet par défaut, icônes des onglets, version) sont séparés de la personnalisation (design et couleurs).
 
 > `show_version` d'une carte à onglets n'affiche pas la version des cartes qu'elle contient : chaque carte a sa propre option.
