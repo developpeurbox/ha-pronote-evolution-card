@@ -1,5 +1,5 @@
 /*
- * pronote-evolution-tabs-card.js  (v0.1.0)
+ * pronote-evolution-tabs-card.js  (v0.2.1)
  * Sélecteur d'enfants + carte d'en-tête + onglets segmentés (icônes, badges).
  * Chaque onglet affiche une autre carte (JS ou native). Éditeur visuel inclus.
  *
@@ -18,7 +18,9 @@
  *     # header: {...}  et/ou  tabs: [...]  => remplace le modèle commun pour cet enfant
  *     # card: {...}  => vue à carte unique (sans en-tête ni onglets), ex. une pastille « Messages »
  *     # badge: { entities: [sensor.a, sensor.b] }  => somme des valeurs
- *     # badge: { entities: [...], unread: true }   => nombre de NON LUS (éléments dont read = false)
+ *     # badge: { entities: [...], unread: true }   => nombre de NON LUS (éléments dont read = false, ou discussions avec unread > 0)
+ *     # Pastille ou onglet dont la carte est une carte messagerie (custom:pronote-evolution-messagerie-card) : le badge est
+ *     # AUTOMATIQUE = informations non lues + discussions non lues des enfants de cette carte. `badge: false` le masque.
  * summary:                    # résumé intégré (avatar, classe, heures du jour / prochain jour, cours modifiés)
  *   class: sensor.xxx_${slug}_class
  *   updated: sensor.xxx
@@ -38,7 +40,7 @@
  *   type: custom:mushroom-template-card
  *   ...
  * default_tab: 0
- * show_icons: true
+ * show_icons: true           # icônes des onglets (false = libellés seuls)
  * tabs:
  *   - label: Notes
  *     icon: mdi:school
@@ -49,6 +51,7 @@
  *     card: { type: custom:pronote-evolution-messagerie-card }
  *
  * show_version: true   => affiche la version en bas de la carte (défaut : false)
+ * debug: true          => console du navigateur : détail du calcul des badges des cartes messagerie
  *
  * Style (facultatif) : bar_color, active_color, text_color, active_text_color,
  *                      badge_color, chip_color, chip_active_color, radius
@@ -56,7 +59,7 @@
  * Sans `children` : fonctionne comme avant (une seule vue, pas de sélecteur).
  */
 
-const PTC_VERSION = "0.1.0";
+const PTC_VERSION = "0.2.1";
 
 class PronoteTabsCard extends HTMLElement {
   constructor() {
@@ -573,16 +576,89 @@ class PronoteTabsCard extends HTMLElement {
   _unreadCount(entity, attribute) {
     const st = this._hass && this._hass.states[entity];
     if (!st) return 0;
-    const isItem = (x) => x && typeof x === "object" && ("read" in x || "is_read" in x);
+    // élément « lisible » : read / is_read (informations) ou unread (discussions : nombre de messages non lus)
+    const isItem = (x) => x && typeof x === "object" && ("read" in x || "is_read" in x || "unread" in x);
     const list = attribute
       ? st.attributes[attribute]
       : Object.values(st.attributes).find((v) => Array.isArray(v) && v.some(isItem));
     if (!Array.isArray(list)) return 0;
     return list.filter((x) => {
       if (!isItem(x)) return false;
+      if (!("read" in x) && !("is_read" in x)) return Number(x.unread) > 0 || x.unread === true;
       const r = "read" in x ? x.read : x.is_read;
-      return !(r === true || r === "true" || r === 1);
+      return r === false || r === "false" || r === 0; // comme la carte messagerie : seul « read: false » est non lu
     }).length;
+  }
+
+  /* ----- badge automatique des cartes messagerie ----- */
+
+  _isMessagerie(card) {
+    return /^custom:pronote-(evolution-)?messagerie-card$/.test(String((card && card.type) || ""));
+  }
+
+  _countLabel(n) {
+    return n > 0 ? (n > 99 ? "99+" : String(n)) : null;
+  }
+
+  // Capteur des discussions d'un enfant : _discussions (hass-pronote 2.8), _messagerie, sinon celui qui porte « discussions »
+  _discussionsEntity(k) {
+    const states = (this._hass && this._hass.states) || {};
+    const guess = [`sensor.${k}_discussions`, `sensor.${k}_messagerie`].find((id) => states[id]);
+    if (guess) return guess;
+    this._discCache = this._discCache || {};
+    const hit = this._discCache[k];
+    if (hit && (hit.id ? states[hit.id] : Date.now() - hit.t < 30000)) return hit.id;
+    const id =
+      Object.keys(states).find((i) => i.startsWith(`sensor.${k}_`) && Array.isArray(states[i].attributes?.discussions)) || null;
+    this._discCache[k] = { id, t: Date.now() };
+    return id;
+  }
+
+  // Non lus d'une carte messagerie, avec le détail : informations non lues + discussions non lues, par enfant
+  _messagerieStats(card) {
+    const stats = { total: 0, infos: 0, discussions: 0, per: [] };
+    if (!this._hass || !card) return stats;
+    const list = Array.isArray(card.children) && card.children.length ? card.children : [card];
+    list.forEach((c) => {
+      const o = typeof c === "string" ? { child: c } : c || {};
+      const raw = o.child || o.entity;
+      if (!raw) return;
+      const k = String(raw).replace(/^sensor\./, "").replace(/_(information_and_surveys|discussions|messagerie)$/, "");
+      const infos = this._unreadCount(`sensor.${k}_information_and_surveys`, "information_and_surveys");
+      let disc = 0;
+      let dEnt = null;
+      if (card.show_discussions !== false) {
+        dEnt = o.messages_entity || this._discussionsEntity(k);
+        if (dEnt) disc = this._unreadCount(dEnt, "discussions");
+      }
+      stats.infos += infos;
+      stats.discussions += disc;
+      stats.per.push({ child: k, infos, discussions: disc, discussions_entity: dEnt });
+    });
+    stats.total = stats.infos + stats.discussions;
+    return stats;
+  }
+
+  _messagerieUnread(card) {
+    return this._messagerieStats(card).total;
+  }
+
+  // Badge automatique + info-bulle (survol / appui long) ; `debug: true` détaille dans la console
+  _autoBadge(card, label) {
+    const st = this._messagerieStats(card);
+    if (this._config && this._config.debug) {
+      this._dbg = this._dbg || {};
+      const sig = JSON.stringify(st);
+      if (this._dbg[label] !== sig) {
+        this._dbg[label] = sig;
+        console.info(`[pronote-evolution-tabs-card] badge ${label}`, st);
+      }
+    }
+    const pl = (n, w) => `${n} ${w}${n > 1 ? "s" : ""}`;
+    return {
+      v: this._countLabel(st.total),
+      title: `${pl(st.total, "non lu")} : ${pl(st.infos, "information")}, ${pl(st.discussions, "discussion")}`,
+    };
   }
 
   _rawBadge(entity, attribute) {
@@ -618,22 +694,37 @@ class PronoteTabsCard extends HTMLElement {
     return String(v);
   }
 
-  _setBadge(el, v) {
+  _setBadge(el, v, title) {
     if (!el) return;
     el.hidden = v === null;
     el.textContent = v === null ? "" : v;
+    el.title = title || "";
   }
 
   _updateBadges() {
     if (!this._built) return;
     this._children.forEach((kid, i) => {
-      const b = this._subst(kid.badge || null, this._vars(kid));
-      this._setBadge(this.shadowRoot.querySelector(`.chip[data-i="${i}"] .badge`), this._badgeValue(b));
+      const vars = this._vars(kid);
+      let v;
+      let title;
+      if (kid.badge == null && kid.card && this._isMessagerie(kid.card)) {
+        ({ v, title } = this._autoBadge(this._subst(kid.card, vars), `pastille « ${kid.name || i} »`));
+      } else {
+        v = this._badgeValue(this._subst(kid.badge || null, vars));
+      }
+      this._setBadge(this.shadowRoot.querySelector(`.chip[data-i="${i}"] .badge`), v, title);
     });
-    Object.values(this._views).forEach((view) =>
-      view.tabs.forEach((t, j) =>
-        this._setBadge(view.tabsEl.children[j]?.querySelector(".badge"), this._badgeValue(t.badge))
-      )
+    Object.entries(this._views).forEach(([vk, view]) =>
+      view.tabs.forEach((t, j) => {
+        let v;
+        let title;
+        if (t.badge == null && t.card && this._isMessagerie(t.card)) {
+          ({ v, title } = this._autoBadge(t.card, `onglet « ${t.label || j} » (vue ${vk})`));
+        } else {
+          v = this._badgeValue(t.badge);
+        }
+        this._setBadge(view.tabsEl.children[j]?.querySelector(".badge"), v, title);
+      })
     );
   }
 }
@@ -642,10 +733,15 @@ class PronoteTabsCard extends HTMLElement {
 /*                         Éditeur visuel                            */
 /* ---------------------------------------------------------------- */
 
-const PTC_GLOBAL_SCHEMA = [
+// Affichage : ce qui est montré ou non
+const PTC_DISPLAY_SCHEMA = [
   { name: "default_tab", selector: { number: { min: 0, max: 20, mode: "box" } } },
   { name: "show_icons", selector: { boolean: {} } },
   { name: "show_version", selector: { boolean: {} } },
+];
+
+// Personnalisation : design et couleurs
+const PTC_STYLE_SCHEMA = [
   { name: "bar_color", selector: { text: {} } },
   { name: "active_color", selector: { text: {} } },
   { name: "text_color", selector: { text: {} } },
@@ -655,6 +751,8 @@ const PTC_GLOBAL_SCHEMA = [
   { name: "chip_active_color", selector: { text: {} } },
   { name: "radius", selector: { text: {} } },
 ];
+
+const PTC_GLOBAL_SCHEMA = [...PTC_DISPLAY_SCHEMA, ...PTC_STYLE_SCHEMA];
 
 const PTC_TAB_SCHEMA = [
   { name: "label", selector: { text: {} } },
@@ -675,22 +773,22 @@ const PTC_CHILD_SCHEMA = [
 
 const PTC_LABELS = {
   default_tab: "Onglet par défaut (0 = premier)",
-  show_icons: "Afficher les icônes",
+  show_icons: "Afficher les icônes des onglets",
   show_version: "Afficher la version",
   bar_color: "Couleur de la barre",
   active_color: "Couleur de l'onglet actif",
   text_color: "Couleur du texte",
   active_text_color: "Couleur du texte actif",
   badge_color: "Couleur du badge",
-  chip_color: "Couleur du sélecteur d'enfants",
-  chip_active_color: "Couleur de l'enfant sélectionné",
+  chip_color: "Couleur des pastilles du sélecteur",
+  chip_active_color: "Couleur de la pastille sélectionnée",
   radius: "Arrondi (ex. 18px)",
   label: "Libellé",
   icon: "Icône",
   badge_entity: "Badge : entité",
   badge_attribute: "Badge : attribut (facultatif)",
   badge_unread: "Badge : non lus seulement",
-  name: "Prénom",
+  name: "Nom (prénom de l'enfant ou titre de la vue)",
   slug: "Identifiant (remplace ${slug}, ex. enfant1)",
 };
 
@@ -844,34 +942,45 @@ class PronoteTabsCardEditor extends HTMLElement {
     `;
     this.appendChild(style);
 
-    // --- options globales
+    // --- affichage
     const cfg = this._config;
     const data = { default_tab: cfg.default_tab ?? 0, show_icons: cfg.show_icons !== false, show_version: cfg.show_version === true };
     PTC_GLOBAL_SCHEMA.forEach((s) => {
       if (!(s.name in data)) data[s.name] = cfg[s.name];
     });
-    this.appendChild(
-      this._form(PTC_GLOBAL_SCHEMA, data, (v) => {
-        PTC_GLOBAL_SCHEMA.forEach((s) => {
-          const val = v[s.name];
-          if (val === "" || val === undefined || val === null) delete cfg[s.name];
-          else cfg[s.name] = val;
-        });
-        if (cfg.show_icons === true) delete cfg.show_icons;
-        if (cfg.show_version === false) delete cfg.show_version;
-        this._emit();
-      })
+    const onGlobal = (schema) => (v) => {
+      schema.forEach((s) => {
+        const val = v[s.name];
+        if (val === "" || val === undefined || val === null) delete cfg[s.name];
+        else cfg[s.name] = val;
+      });
+      if (cfg.show_icons === true) delete cfg.show_icons;
+      if (cfg.show_version === false) delete cfg.show_version;
+      this._emit();
+    };
+    const hDisp = document.createElement("div");
+    hDisp.className = "ptc-h";
+    hDisp.textContent = "Affichage";
+    this.appendChild(hDisp);
+    this.appendChild(this._form(PTC_DISPLAY_SCHEMA, data, onGlobal(PTC_DISPLAY_SCHEMA)));
+
+    // --- personnalisation (design et couleurs)
+    const sb = this._block("Personnalisation (design et couleurs)", "style");
+    sb.det.appendChild(
+      this._hintEl("Couleurs au format CSS (ex. #03a9f4, rgba(0,0,0,.3), var(--primary-color)) et arrondi (ex. 18px). Vide = couleurs du thème.")
     );
+    sb.det.appendChild(this._form(PTC_STYLE_SCHEMA, data, onGlobal(PTC_STYLE_SCHEMA)));
+    this.appendChild(sb.det);
 
     // --- enfants
     const h1 = document.createElement("div");
     h1.className = "ptc-h";
-    h1.textContent = "Enfants";
+    h1.textContent = "Sélecteur (enfants et vues)";
     this.appendChild(h1);
     const hint = document.createElement("div");
     hint.className = "ptc-hint";
     hint.textContent =
-      "Dans le YAML des cartes, ${slug}, ${name} et les variables ci-dessous sont remplacés pour chaque enfant.";
+      "Chaque entrée est une pastille du sélecteur : un enfant (avec ses onglets) ou une vue à carte unique (ex. Messages). Dans le YAML des cartes, ${slug}, ${name} et les variables de l'entrée sont remplacés.";
     this.appendChild(hint);
 
     (cfg.children || []).forEach((kid, i) => this.appendChild(this._childBlock(kid, i)));
@@ -879,6 +988,19 @@ class PronoteTabsCardEditor extends HTMLElement {
       this._addButton("+ Ajouter un enfant", () => {
         cfg.children = cfg.children || [];
         cfg.children.push({ name: "Nouvel enfant", slug: "" });
+        this._open[`child-${cfg.children.length - 1}`] = true;
+        this._emit();
+        this._render();
+      })
+    );
+    this.appendChild(
+      this._addButton("+ Ajouter une vue (ex. Messages)", () => {
+        cfg.children = cfg.children || [];
+        cfg.children.push({
+          name: "Messages",
+          icon: "mdi:message-text",
+          card: { type: "custom:pronote-evolution-messagerie-card", children: [{ child: "pronote_nom_prenom" }] },
+        });
         this._open[`child-${cfg.children.length - 1}`] = true;
         this._emit();
         this._render();
@@ -927,6 +1049,13 @@ class PronoteTabsCardEditor extends HTMLElement {
     );
   }
 
+  _hintEl(txt) {
+    const d = document.createElement("div");
+    d.className = "ptc-hint";
+    d.textContent = txt;
+    return d;
+  }
+
   _childBlock(kid, i) {
     const { det, sum } = this._block(`${i + 1}. ${kid.name || "Enfant"}`, `child-${i}`);
     det.appendChild(
@@ -950,11 +1079,14 @@ class PronoteTabsCardEditor extends HTMLElement {
             kid.badge = { entity: v.badge_entity };
             if (v.badge_attribute) kid.badge.attribute = v.badge_attribute;
             if (v.badge_unread) kid.badge.unread = true;
-          } else if (!kid.badge || !kid.badge.entities) delete kid.badge;
+          } else if (kid.badge !== false && (!kid.badge || !kid.badge.entities)) delete kid.badge;
           sum.textContent = `${i + 1}. ${kid.name || "Enfant"}`;
           this._emit();
         }
       )
+    );
+    det.appendChild(
+      this._hintEl("Badge : pour une carte messagerie en « Carte unique », les non lus (informations + discussions) sont comptés automatiquement. Renseigne une entité seulement pour un autre compteur ; « badge: false » (YAML) le masque.")
     );
     det.appendChild(this._title("Variables (YAML, facultatif) — ex. duolingo: sensor.xxx"));
     det.appendChild(
@@ -996,12 +1128,13 @@ class PronoteTabsCardEditor extends HTMLElement {
             tab.badge = { entity: v.badge_entity };
             if (v.badge_attribute) tab.badge.attribute = v.badge_attribute;
             if (v.badge_unread) tab.badge.unread = true;
-          } else delete tab.badge;
+          } else if (tab.badge !== false) delete tab.badge;
           sum.textContent = `${i + 1}. ${tab.label || "Onglet"}`;
           this._emit();
         }
       )
     );
+    det.appendChild(this._hintEl("Badge : si la carte affichée est une carte messagerie, les non lus sont comptés automatiquement."));
     det.appendChild(this._title("Carte affichée (YAML)"));
     det.appendChild(
       this._yaml(tab.card, (v) => {

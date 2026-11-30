@@ -9,14 +9,16 @@
  *
  * Exemple :
  *   type: custom:pronote-evolution-devoirs-card
- *   entity: sensor.pronote_nom_prenom_homework
+ *   child: pronote_nom_prenom   # comme les autres cartes (ou entity: sensor.pronote_nom_prenom_homework)
  *   title: Devoirs à faire      # optionnel
  *   max_days: 4                 # optionnel, nb de jours affichés (case décochée)
  *   show_all: false             # optionnel, état initial de la case
  *   show_version: false         # optionnel, true = affiche la version en bas de la carte
+ *
+ * Éditeur visuel disponible (carte > Modifier).
  */
 
-const PHC_VERSION = '0.1.0';
+const PHC_VERSION = '0.2.0';
 
 console.info(
   `%c PRONOTE-EVOLUTION-DEVOIRS-CARD %c v${PHC_VERSION} `,
@@ -43,8 +45,8 @@ class PronoteHomeworkCard extends HTMLElement {
   }
 
   setConfig(config) {
-    if (!config || !config.entity) {
-      throw new Error("L'option 'entity' est obligatoire");
+    if (!config || (!config.entity && !config.child)) {
+      throw new Error("Indiquer 'child' (ex. pronote_nom_prenom) ou 'entity'");
     }
     this._config = {
       title: 'Devoirs à faire',
@@ -52,6 +54,10 @@ class PronoteHomeworkCard extends HTMLElement {
       max_days: 4,
       show_all: false,
       ...config,
+      // `child: pronote_nom_prenom` -> sensor.pronote_nom_prenom_homework (comme les autres cartes)
+      entity:
+        config.entity ||
+        `sensor.${String(config.child).replace(/^sensor\./, '').replace(/_homework$/, '')}_homework`,
     };
     let stored = null;
     try {
@@ -76,8 +82,12 @@ class PronoteHomeworkCard extends HTMLElement {
     return { columns: 12, rows: 'auto' };
   }
 
+  static getConfigElement() {
+    return document.createElement('pronote-evolution-devoirs-card-editor');
+  }
+
   static getStubConfig() {
-    return { entity: 'sensor.pronote_xxx_homework' };
+    return { child: 'pronote_nom_prenom' };
   }
 
   _storageKey() {
@@ -344,6 +354,89 @@ class PronoteHomeworkCard extends HTMLElement {
       this._render();
     });
   }
+}
+
+/* ---------- Éditeur visuel ---------- */
+class PronoteHomeworkCardEditor extends HTMLElement {
+  setConfig(config) {
+    const same = this._form && JSON.stringify(config) === this._lastEmitted;
+    this._config = config;
+    if (same) return; // c'est notre propre modification qui revient : on garde le formulaire tel quel
+    this._build();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._form) {
+      this._form.hass = hass;
+      this._form.schema = this._schema();
+    }
+  }
+
+  // Enfants détectés : tous les capteurs sensor.<enfant>_homework
+  _detected() {
+    const states = (this._hass && this._hass.states) || {};
+    return Object.keys(states)
+      .map((id) => id.match(/^sensor\.(.+)_homework$/))
+      .filter(Boolean)
+      .map((m) => m[1])
+      .sort();
+  }
+
+  _schema() {
+    const kids = this._detected();
+    return [
+      { name: 'child', selector: kids.length ? { select: { options: kids, custom_value: true, mode: 'dropdown' } } : { text: {} } },
+      { name: 'title', selector: { text: {} } },
+      { name: 'icon', selector: { icon: {} } },
+      { name: 'max_days', selector: { number: { min: 1, max: 31, mode: 'box' } } },
+      { name: 'show_all', selector: { boolean: {} } },
+      { name: 'show_version', selector: { boolean: {} } },
+    ];
+  }
+
+  _data() {
+    const c = this._config || {};
+    const child = c.child || (c.entity ? String(c.entity).replace(/^sensor\./, '').replace(/_homework$/, '') : '');
+    return { title: 'Devoirs à faire', icon: 'mdi:notebook-edit', max_days: 4, show_all: false, show_version: false, ...c, child };
+  }
+
+  _build() {
+    if (!this._form) {
+      const labels = {
+        child: 'Enfant (préfixe des capteurs, ex. pronote_nom_prenom)',
+        title: 'Titre',
+        icon: 'Icône',
+        max_days: 'Jours affichés (case « tout afficher » décochée)',
+        show_all: 'Tout afficher au départ',
+        show_version: 'Afficher la version',
+      };
+      this._form = document.createElement('ha-form');
+      this._form.computeLabel = (s) => labels[s.name] || s.name;
+      this._form.addEventListener('value-changed', (ev) => {
+        const v = { ...ev.detail.value };
+        // on n'enregistre que ce qui s'écarte des valeurs par défaut
+        const defaults = { title: 'Devoirs à faire', icon: 'mdi:notebook-edit', max_days: 4, show_all: false, show_version: false };
+        Object.keys(defaults).forEach((k) => {
+          if (v[k] === defaults[k] || v[k] === '' || v[k] === undefined || v[k] === null) delete v[k];
+        });
+        if (!v.child) delete v.child;
+        else delete v.entity; // l'enfant remplace l'ancienne entité
+        v.type = (this._config && this._config.type) || 'custom:pronote-evolution-devoirs-card';
+        this._config = v;
+        this._lastEmitted = JSON.stringify(v);
+        this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: v }, bubbles: true, composed: true }));
+      });
+      this.appendChild(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.schema = this._schema();
+    this._form.data = this._data();
+  }
+}
+
+if (!customElements.get('pronote-evolution-devoirs-card-editor')) {
+  customElements.define('pronote-evolution-devoirs-card-editor', PronoteHomeworkCardEditor);
 }
 
 if (!customElements.get('pronote-evolution-devoirs-card')) {
