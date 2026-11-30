@@ -1,4 +1,4 @@
-/*! ha-pronote-evolution-card v0.2.0 - bundle généré par scripts/build.mjs, ne pas modifier à la main */
+/*! ha-pronote-evolution-card v0.2.1 - bundle généré par scripts/build.mjs, ne pas modifier à la main */
 
 /* ===== pronote-evolution-absences-retards-card.js ===== */
 (() => {
@@ -2381,6 +2381,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
  *     # card: {...}  => vue à carte unique (sans en-tête ni onglets), ex. une pastille « Messages »
  *     # badge: { entities: [sensor.a, sensor.b] }  => somme des valeurs
  *     # badge: { entities: [...], unread: true }   => nombre de NON LUS (éléments dont read = false, ou discussions avec unread > 0)
+ *     #     `entities` accepte aussi un préfixe d'enfant (ex. pronote_nom_prenom) : informations + discussions non lues
  *     # Pastille ou onglet dont la carte est une carte messagerie (custom:pronote-evolution-messagerie-card) : le badge est
  *     # AUTOMATIQUE = informations non lues + discussions non lues des enfants de cette carte. `badge: false` le masque.
  * summary:                    # résumé intégré (avatar, classe, heures du jour / prochain jour, cours modifiés)
@@ -3035,7 +3036,11 @@ class PronoteTabsCard extends HTMLElement {
     if (!b || !this._hass) return null;
     if (b.unread) {
       const ents = Array.isArray(b.entities) ? b.entities : b.entity ? [b.entity] : [];
-      const total = ents.reduce((sum, e) => sum + this._unreadCount(e, b.attribute), 0);
+      const total = ents.reduce((sum, e) => {
+        // « pronote_nom_prenom » (ni entité existante, ni « sensor.… ») : préfixe d'enfant -> informations + discussions non lues
+        if (typeof e === "string" && !this._hass.states[e] && !e.startsWith("sensor.")) return sum + this._messagerieUnread({ child: e });
+        return sum + this._unreadCount(e, b.attribute);
+      }, 0);
       if (total <= 0) return null;
       return total > 99 ? "99+" : String(total);
     }
