@@ -8,12 +8,13 @@
  *   child: pronote_nom_prenom
  *   default_period: current      # ou trimestre_1, trimestre_2...
  *   max_items: 8                 # 0 = tout afficher
+ *   sort: date                   # tri par défaut : date (date de la note) ou received (date de réception)
  *   show_legend: true
  *   ok_threshold: 10             # en dessous (sur 20) : rouge
  *   show_version: false          # true = affiche la version en bas de la carte
  */
 
-const PNC_VERSION = '0.1.0';
+const PNC_VERSION = '0.1.1';
 
 const pncN = (s) => parseFloat(String(s).replace(',', '.'));
 const pncFr = (x, d = 1) => (isNaN(x) ? '–' : x.toFixed(d).replace('.', ','));
@@ -24,6 +25,12 @@ const pncPretty = (k) => String(k).replace(/_/g, ' ').replace(/^./, (c) => c.toU
 const pncEsc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pncPct = (v) => Math.max(0, Math.min(100, (v / 20) * 100));
+// Jour de la note (minuit, heure locale) pour le tri
+const pncDay = (iso) => {
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : 0;
+};
+const pncDateTs = (ts) => new Date(ts).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 const pncDate = (iso) => {
   const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return String(iso || '');
@@ -37,6 +44,7 @@ class PronoteNotesCard extends HTMLElement {
     this._period = null;
     this._sig = '';
     this._expanded = false;
+    this._sort = 'date';
   }
 
   static getConfigElement() {
@@ -61,9 +69,11 @@ class PronoteNotesCard extends HTMLElement {
       show_legend: true,
       max_items: 8,
       ok_threshold: 10,
+      sort: 'date',
       ...config,
       child,
     };
+    this._sort = this._config.sort === 'received' ? 'received' : 'date';
     this._period = this._config.default_period || 'current';
     this._expanded = false;
     this._sig = '';
@@ -107,7 +117,9 @@ class PronoteNotesCard extends HTMLElement {
       '#' +
       this._period +
       '#' +
-      this._expanded
+      this._expanded +
+      '#' +
+      this._sort
     );
   }
 
@@ -150,7 +162,48 @@ class PronoteNotesCard extends HTMLElement {
     return 'var(--success-color, #16a34a)';
   }
 
-  _row(g, colors) {
+  /*
+   * Pronote ne fournit que la date de la note, pas sa date de publication.
+   * La "date de réception" est donc la première fois où cette carte a vu la note,
+   * mémorisée dans le navigateur (localStorage). Les notes déjà présentes lors de la
+   * toute première ouverture n'ont pas de date de réception connue (0) : on les trie
+   * alors d'après leur date de note.
+   */
+  _stamps(grades, periodKey) {
+    const storeKey = `pronote-evolution-notes-card:${this._config.child}:${periodKey}`;
+    let store = null;
+    try {
+      store = JSON.parse(localStorage.getItem(storeKey) || 'null');
+    } catch (e) {
+      store = null;
+    }
+    const baseline = store === null || typeof store !== 'object';
+    if (baseline && !grades.length) return grades.map(() => 0);
+    if (baseline) store = {};
+    const now = Date.now();
+    const seen = {};
+    let dirty = false;
+    const out = grades.map((g) => {
+      const base = [g.subject, g.date, g.grade, g.out_of, g.comment].map((x) => String(x ?? '')).join('|');
+      seen[base] = (seen[base] || 0) + 1;
+      const k = seen[base] > 1 ? `${base}#${seen[base]}` : base;
+      if (!(k in store)) {
+        store[k] = baseline ? 0 : now;
+        dirty = true;
+      }
+      return store[k];
+    });
+    if (dirty) {
+      try {
+        localStorage.setItem(storeKey, JSON.stringify(store));
+      } catch (e) {
+        /* stockage indisponible : on ignore */
+      }
+    }
+    return out;
+  }
+
+  _row(g, colors, rec) {
     const raw = String(g.grade ?? '').trim();
     const val = pncN(raw);
     let of = pncN(g.out_of);
@@ -178,7 +231,8 @@ class PronoteNotesCard extends HTMLElement {
     if (g.is_bonus) parts.push('bonus');
     if (g.is_optionnal) parts.push('optionnelle');
 
-    const meta = [pncDate(g.date), g.comment ? pncEsc(g.comment) : ''].filter(Boolean).join(' · ');
+    const recTxt = this._sort === 'received' && rec > 0 ? `reçue le ${pncDateTs(rec)}` : '';
+    const meta = [pncDate(g.date), recTxt, g.comment ? pncEsc(g.comment) : ''].filter(Boolean).join(' · ');
 
     return `
       <div class="row">
@@ -218,9 +272,15 @@ class PronoteNotesCard extends HTMLElement {
     const sel = all.find((p) => p.key === this._period) || cur;
 
     const st = h.states[sel.gradesId];
-    const list = ((st && st.attributes.grades) || [])
-      .slice()
-      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const raw = ((st && st.attributes.grades) || []).slice();
+    const stamps = this._stamps(raw, sel.key);
+    const items = raw.map((g, i) => ({ g, rec: stamps[i] || 0, day: pncDay(g.date) }));
+    const eff = (it) => (it.rec > 0 ? it.rec : it.day);
+    items.sort((a, b) =>
+      this._sort === 'received' ? eff(b) - eff(a) || b.day - a.day : b.day - a.day || eff(b) - eff(a)
+    );
+    const list = items.map((it) => it.g);
+    const recs = new Map(items.map((it) => [it.g, it.rec]));
 
     // Le nombre réel de notes est l'état du capteur ; l'attribut "grades" peut être tronqué
     const stateN = parseInt(st && st.state, 10);
@@ -239,6 +299,15 @@ class PronoteNotesCard extends HTMLElement {
                 `<button class="chip ${p.key === sel.key ? 'on' : ''}" data-p="${pncEsc(p.key)}">${pncEsc(p.label)}</button>`
             )
             .join('')}</div>`
+        : '';
+
+    const sortbar =
+      list.length > 1
+        ? `<div class="sortbar">
+            <span class="mut">Tri</span>
+            <button class="seg ${this._sort === 'date' ? 'on' : ''}" data-s="date">Date de la note</button>
+            <button class="seg ${this._sort === 'received' ? 'on' : ''}" data-s="received">Date de réception</button>
+          </div>`
         : '';
 
     const legend = this._config.show_legend
@@ -273,6 +342,10 @@ class PronoteNotesCard extends HTMLElement {
         .chip { font:inherit; font-size:12px; padding:4px 10px; border-radius:999px; cursor:pointer;
                 border:1px solid var(--divider-color); background:transparent; color:var(--secondary-text-color); }
         .chip.on { background:var(--primary-color); border-color:var(--primary-color); color:var(--text-primary-color, #fff); }
+        .sortbar { display:flex; align-items:center; gap:6px; margin:0 0 8px; font-size:12px; }
+        .seg { font:inherit; font-size:12px; padding:3px 10px; border-radius:6px; cursor:pointer;
+               border:1px solid var(--divider-color); background:transparent; color:var(--secondary-text-color); }
+        .seg.on { border-color:var(--primary-color); color:var(--primary-color); font-weight:500; }
         .row { padding:8px 0; border-top:1px solid var(--divider-color); }
         .line { display:flex; justify-content:space-between; align-items:center; font-size:14px; }
         .subject { display:flex; align-items:center; gap:8px; }
@@ -314,9 +387,10 @@ class PronoteNotesCard extends HTMLElement {
           }</div>
         </div>
         ${chips}
+        ${sortbar}
         ${
           list.length
-            ? `${shown.map((g) => this._row(g, colors)).join('')}${more}${legend}`
+            ? `${shown.map((g) => this._row(g, colors, recs.get(g))).join('')}${more}${legend}`
             : `<div class="empty">Aucune note pour cette période.</div>`
         }
         ${this._config.show_version === true ? `<div class="version">v${pncEsc(PNC_VERSION)}</div>` : ''}
@@ -327,6 +401,14 @@ class PronoteNotesCard extends HTMLElement {
         ev.stopPropagation();
         this._period = el.dataset.p;
         this._expanded = false;
+        this._sig = '';
+        this._render();
+      })
+    );
+    this.shadowRoot.querySelectorAll('.seg').forEach((el) =>
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this._sort = el.dataset.s === 'received' ? 'received' : 'date';
         this._sig = '';
         this._render();
       })
@@ -397,6 +479,7 @@ class PronoteNotesCardEditor extends HTMLElement {
         child: 'Enfant (préfixe des capteurs)',
         default_period: 'Période par défaut',
         max_items: 'Notes affichées (0 = toutes)',
+        sort: 'Tri par défaut',
         show_legend: 'Afficher la légende',
         ok_threshold: 'Seuil rouge (en dessous de, /20)',
         show_version: 'Afficher la version',
@@ -408,6 +491,18 @@ class PronoteNotesCardEditor extends HTMLElement {
         },
         { name: 'default_period', selector: { select: { mode: 'dropdown', options: periodOpts } } },
         { name: 'max_items', selector: { number: { min: 0, max: 100, step: 1, mode: 'box' } } },
+        {
+          name: 'sort',
+          selector: {
+            select: {
+              mode: 'dropdown',
+              options: [
+                { value: 'date', label: 'Date de la note' },
+                { value: 'received', label: 'Date de réception' },
+              ],
+            },
+          },
+        },
         { name: 'show_legend', selector: { boolean: {} } },
         { name: 'ok_threshold', selector: { number: { min: 0, max: 20, step: 0.5, mode: 'box' } } },
         { name: 'show_version', selector: { boolean: {} } },
