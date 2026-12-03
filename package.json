@@ -1,6 +1,6 @@
 {
   "name": "ha-pronote-evolution-card",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Cartes Lovelace pour l'intégration hass-pronote (notes, moyennes, devoirs, messagerie, absences et retards, onglets)",
