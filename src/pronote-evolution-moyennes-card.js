@@ -8,10 +8,11 @@
  *   default_period: current      # ou trimestre_1, trimestre_2...
  *   show_legend: true
  *   ok_threshold: 10             # en dessous (sur 20) : rouge
+ *   (clic sur une matière : affiche toutes ses notes de la période)
  *   show_version: false          # true = affiche la version en bas de la carte
  */
 
-const PMC_VERSION = '0.1.0';
+const PMC_VERSION = '0.1.1';
 
 const pmcN = (s) => parseFloat(String(s).replace(',', '.'));
 const pmcFr = (x, d = 1) => (isNaN(x) ? '–' : x.toFixed(d).replace('.', ','));
@@ -21,6 +22,24 @@ const pmcPretty = (k) => String(k).replace(/_/g, ' ').replace(/^./, (c) => c.toU
 const pmcEsc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pmcPct = (v) => Math.max(0, Math.min(100, (v / 20) * 100));
+const pmcFrAuto = (x) => (isNaN(x) ? '–' : String(Math.round(x * 100) / 100).replace('.', ','));
+// Clé de comparaison des matières (sans accents ni ponctuation)
+const pmcNorm = (s) =>
+  String(s ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+const pmcDay = (iso) => {
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : 0;
+};
+const pmcDate = (iso) => {
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(iso || '');
+  return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+};
 
 class PronoteMoyennesCard extends HTMLElement {
   constructor() {
@@ -28,6 +47,7 @@ class PronoteMoyennesCard extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this._period = null;
     this._sig = '';
+    this._open = new Set(); // matières dépliées
   }
 
   static getConfigElement() {
@@ -55,6 +75,7 @@ class PronoteMoyennesCard extends HTMLElement {
       child,
     };
     this._period = this._config.default_period || 'current';
+    this._open = new Set();
     this._sig = '';
     if (this._hass) this._render();
   }
@@ -98,7 +119,9 @@ class PronoteMoyennesCard extends HTMLElement {
         .map((id) => (hass.states[id] ? hass.states[id].last_updated : '-'))
         .join('|') +
       '#' +
-      this._period
+      this._period +
+      '#' +
+      [...this._open].join(',')
     );
   }
 
@@ -127,7 +150,59 @@ class PronoteMoyennesCard extends HTMLElement {
     return 'var(--success-color, #16a34a)';
   }
 
-  _row(a) {
+  // Une note dans le détail d'une matière
+  _gradeRow(g) {
+    const raw = String(g.grade ?? '').trim();
+    const val = pmcN(raw);
+    let of = pmcN(g.out_of);
+    if (isNaN(of) || of <= 0) of = pmcN(g.default_out_of);
+    if (isNaN(of) || of <= 0) of = 20;
+    const k = 20 / of; // ramène tout sur 20 pour les barres
+    const numeric = !isNaN(val);
+    const cls = pmcN(g.class_average);
+    const mn = pmcN(g.min);
+    const mx = pmcN(g.max);
+    const hasBand = !isNaN(mn) && !isNaN(mx);
+    const tone = numeric ? this._tone(val * k, cls * k) : 'var(--secondary-text-color)';
+
+    const parts = [];
+    if (!isNaN(mn)) parts.push(`min ${pmcFrAuto(mn)}`);
+    if (!isNaN(cls)) {
+      const d = numeric ? Math.round((val - cls) * 100) / 100 : NaN;
+      parts.push(`classe ${pmcFr(cls, 2)}${isNaN(d) ? '' : ` (${d >= 0 ? '+' : ''}${pmcFrAuto(d)})`}`);
+    }
+    if (!isNaN(mx)) parts.push(`max ${pmcFrAuto(mx)}`);
+    const coef = pmcN(g.coefficient);
+    if (!isNaN(coef) && coef !== 1) parts.push(`coef ${pmcFrAuto(coef)}`);
+    if (g.is_bonus) parts.push('bonus');
+    if (g.is_optionnal) parts.push('optionnelle');
+
+    return `
+      <div class="g">
+        <div class="gl">
+          <span class="gt"><span class="gd">${pmcEsc(pmcDate(g.date))}</span>${
+            g.comment ? `<span class="gc">${pmcEsc(g.comment)}</span>` : ''
+          }</span>
+          <span class="gv"><b style="color:${tone}">${pmcEsc(numeric ? pmcFrAuto(val) : raw || '–')}</b>${
+            numeric ? `<span class="mut">/${pmcFrAuto(of)}</span>` : ''
+          }</span>
+        </div>
+        ${
+          numeric
+            ? `<div class="track sm">
+                ${hasBand ? `<div class="band" style="left:${pmcPct(mn * k)}%;width:${Math.max(0, pmcPct(mx * k) - pmcPct(mn * k))}%"></div>` : ''}
+                <div class="fill" style="width:${pmcPct(val * k)}%;background:${tone}"></div>
+                ${!isNaN(cls) ? `<div class="tick cls" style="left:calc(${pmcPct(cls * k)}% - 1px)"></div>` : ''}
+                ${!isNaN(mn) ? `<div class="tick min" style="left:${pmcPct(mn * k)}%"></div>` : ''}
+                ${!isNaN(mx) ? `<div class="tick max" style="left:calc(${pmcPct(mx * k)}% - 2px)"></div>` : ''}
+              </div>`
+            : ''
+        }
+        <div class="sub">${parts.join(' · ')}</div>
+      </div>`;
+  }
+
+  _row(a, subjectGrades, truncatedNote) {
     const e = pmcN(a.average);
     const c = pmcN(a.class);
     const mn = pmcN(a.min);
@@ -141,20 +216,35 @@ class PronoteMoyennesCard extends HTMLElement {
     if (!isNaN(c)) parts.push(`classe ${pmcFr(c, 2)} (${dd >= 0 ? '+' : ''}${pmcFr(dd, 1)})`);
     if (!isNaN(mx)) parts.push(`max ${pmcFr(mx, 1)}`);
 
+    const key = pmcNorm(a.subject);
+    const n = subjectGrades.length;
+    const open = this._open.has(key);
+
     return `
-      <div class="row">
-        <div class="line">
-          <span class="subject"><i style="background:${pmcEsc(dot)}"></i>${pmcEsc(pmcCap(a.subject))}</span>
-          <span class="val"><b style="color:${tone}">${pmcFr(e, 2)}</b><span class="mut">/20</span></span>
+      <div class="row ${open ? 'open' : ''}">
+        <div class="main" data-s="${pmcEsc(key)}" role="button" tabindex="0" aria-expanded="${open}">
+          <div class="line">
+            <span class="subject"><i style="background:${pmcEsc(dot)}"></i>${pmcEsc(pmcCap(a.subject))}<span class="cnt">${n}</span></span>
+            <span class="val"><b style="color:${tone}">${pmcFr(e, 2)}</b><span class="mut">/20</span><ha-icon class="chev" icon="mdi:chevron-down"></ha-icon></span>
+          </div>
+          <div class="track">
+            ${hasBand ? `<div class="band" style="left:${pmcPct(mn)}%;width:${Math.max(0, pmcPct(mx) - pmcPct(mn))}%"></div>` : ''}
+            <div class="fill" style="width:${pmcPct(e)}%;background:${tone}"></div>
+            ${!isNaN(c) ? `<div class="tick cls" title="Moyenne de la classe" style="left:calc(${pmcPct(c)}% - 1px)"></div>` : ''}
+            ${!isNaN(mn) ? `<div class="tick min" title="Moyenne la plus basse" style="left:${pmcPct(mn)}%"></div>` : ''}
+            ${!isNaN(mx) ? `<div class="tick max" title="Moyenne la plus haute" style="left:calc(${pmcPct(mx)}% - 2px)"></div>` : ''}
+          </div>
+          <div class="sub">${parts.join(' · ')}</div>
         </div>
-        <div class="track">
-          ${hasBand ? `<div class="band" style="left:${pmcPct(mn)}%;width:${Math.max(0, pmcPct(mx) - pmcPct(mn))}%"></div>` : ''}
-          <div class="fill" style="width:${pmcPct(e)}%;background:${tone}"></div>
-          ${!isNaN(c) ? `<div class="tick cls" title="Moyenne de la classe" style="left:calc(${pmcPct(c)}% - 1px)"></div>` : ''}
-          ${!isNaN(mn) ? `<div class="tick min" title="Moyenne la plus basse" style="left:${pmcPct(mn)}%"></div>` : ''}
-          ${!isNaN(mx) ? `<div class="tick max" title="Moyenne la plus haute" style="left:calc(${pmcPct(mx)}% - 2px)"></div>` : ''}
-        </div>
-        <div class="sub">${parts.join(' · ')}</div>
+        ${
+          open
+            ? `<div class="grades">${
+                n
+                  ? subjectGrades.map((g) => this._gradeRow(g)).join('')
+                  : `<div class="none">Aucune note dans cette matière sur la période.</div>`
+              }${truncatedNote}</div>`
+            : ''
+        }
       </div>`;
   }
 
@@ -190,6 +280,20 @@ class PronoteMoyennesCard extends HTMLElement {
     }
     const delta = overall - classAvg;
     const nbNotes = h.states[sel.gradesId]?.state;
+
+    // Notes de la période regroupées par matière (plus récentes d'abord)
+    const allGrades = (h.states[sel.gradesId]?.attributes.grades || []).slice();
+    const bySubject = {};
+    allGrades.forEach((g) => {
+      const k = pmcNorm(g.subject);
+      (bySubject[k] = bySubject[k] || []).push(g);
+    });
+    Object.keys(bySubject).forEach((k) => bySubject[k].sort((x, y) => pmcDay(y.date) - pmcDay(x.date)));
+    const totalN = parseInt(nbNotes, 10);
+    const truncatedNote =
+      !isNaN(totalN) && totalN > allGrades.length
+        ? `<div class="none">Home Assistant ne transmet que ${allGrades.length} notes sur ${totalN} : la liste peut être incomplète.</div>`
+        : '';
 
     const chips =
       all.length > 1
@@ -232,6 +336,29 @@ class PronoteMoyennesCard extends HTMLElement {
         .summary { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin:12px 0 12px; }
         .delta { font-size:13px; text-align:right; line-height:1.3; }
         .row { padding:8px 0; border-top:1px solid var(--divider-color); }
+        .main { cursor:pointer; outline:none; border-radius:6px; }
+        .main:focus-visible { box-shadow:0 0 0 2px var(--primary-color); }
+        .cnt { font-size:11px; line-height:1; padding:3px 7px; border-radius:999px; color:var(--secondary-text-color);
+               background:var(--secondary-background-color, rgba(128,128,128,.15)); }
+        .chev { --mdc-icon-size:20px; margin-left:4px; color:var(--secondary-text-color); transition:transform .2s; }
+        .row.open .chev { transform:rotate(180deg); }
+        .val { display:flex; align-items:baseline; }
+        .val .chev { align-self:center; }
+        .grades { margin:8px 0 2px 4px; padding-left:12px; border-left:2px solid var(--divider-color); }
+        .g { padding:6px 0; }
+        .g + .g { border-top:1px dashed var(--divider-color); }
+        .gl { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:13px; }
+        .gt { display:flex; flex-direction:column; min-width:0; }
+        .gd { color:var(--secondary-text-color); font-size:12px; }
+        .gc { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .gv b { font-size:18px; font-weight:600; }
+        .gv .mut { font-size:12px; }
+        .track.sm { height:8px; margin:6px 0 3px; border-radius:4px; }
+        .track.sm .band { height:8px; border-radius:4px; }
+        .track.sm .fill { top:2px; height:4px; }
+        .track.sm .tick.cls { top:-2px; height:12px; }
+        .track.sm .tick.min, .track.sm .tick.max { height:8px; }
+        .none { font-size:12px; color:var(--secondary-text-color); padding:6px 0 2px; }
         .line { display:flex; justify-content:space-between; align-items:center; font-size:14px; }
         .subject { display:flex; align-items:center; gap:8px; }
         .val b { font-size:22px; font-weight:600; }
@@ -279,7 +406,7 @@ class PronoteMoyennesCard extends HTMLElement {
                         </div>`
                  }
                </div>
-               ${list.map((a) => this._row(a)).join('')}
+               ${list.map((a) => this._row(a, bySubject[pmcNorm(a.subject)] || [], truncatedNote)).join('')}
                ${legend}`
             : `<div class="empty">Aucune moyenne disponible pour cette période.</div>`
         }
@@ -290,10 +417,29 @@ class PronoteMoyennesCard extends HTMLElement {
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
         this._period = el.dataset.p;
+        this._open = new Set();
         this._sig = '';
         this._render();
       })
     );
+    const toggle = (key) => {
+      if (this._open.has(key)) this._open.delete(key);
+      else this._open.add(key);
+      this._sig = '';
+      this._render();
+    };
+    this.shadowRoot.querySelectorAll('.main[data-s]').forEach((el) => {
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggle(el.dataset.s);
+      });
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggle(el.dataset.s);
+        }
+      });
+    });
     this.shadowRoot.getElementById('head').addEventListener('click', () => {
       this.dispatchEvent(
         new CustomEvent('hass-more-info', {
