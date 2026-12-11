@@ -1,4 +1,4 @@
-/*! ha-pronote-evolution-card v0.2.1 - bundle généré par scripts/build.mjs, ne pas modifier à la main */
+/*! ha-pronote-evolution-card v0.2.3 - bundle généré par scripts/build.mjs, ne pas modifier à la main */
 
 /* ===== pronote-evolution-absences-retards-card.js ===== */
 (() => {
@@ -16,7 +16,7 @@
  *   show_version: false               # optionnel, true = affiche la version
  */
 
-const CARD_VERSION = "0.1.1";
+const CARD_VERSION = "0.1.0";
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1553,7 +1553,7 @@ window.customCards.push({
  *   show_version: false          # true = affiche la version en bas de la carte
  */
 
-const PMC_VERSION = '0.1.0';
+const PMC_VERSION = '0.1.1';
 
 const pmcN = (s) => parseFloat(String(s).replace(',', '.'));
 const pmcFr = (x, d = 1) => (isNaN(x) ? '–' : x.toFixed(d).replace('.', ','));
@@ -2085,7 +2085,7 @@ console.info(`%c PRONOTE-EVOLUTION-MOYENNES-CARD %c v${PMC_VERSION} `, 'backgrou
  *   show_version: false          # true = affiche la version en bas de la carte
  */
 
-const PNC_VERSION = '0.1.0';
+const PNC_VERSION = '0.1.1';
 
 const pncN = (s) => parseFloat(String(s).replace(',', '.'));
 const pncFr = (x, d = 1) => (isNaN(x) ? '–' : x.toFixed(d).replace('.', ','));
@@ -2602,7 +2602,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
 /* ===== pronote-evolution-tabs-card.js ===== */
 (() => {
 /*
- * pronote-evolution-tabs-card.js  (v0.2.1)
+ * pronote-evolution-tabs-card.js  (v0.2.2)
  * Sélecteur d'enfants + carte d'en-tête + onglets segmentés (icônes, badges).
  * Chaque onglet affiche une autre carte (JS ou native). Éditeur visuel inclus.
  *
@@ -2629,12 +2629,12 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
  *   class: sensor.xxx_${slug}_class
  *   updated: sensor.xxx
  *   today_hours: sensor.xxx
- *   today_cancelled: sensor.xxx          # nombre
- *   today_cancelled_text: sensor.xxx     # message (ex. « 1 cours annulé/modifié »)
+ *   today_cancelled_text: sensor.xxx     # texte (ex. « 1 cours annulé, 2 cours modifiés » ou vide) : affiché dans la pastille
  *   next_label: sensor.xxx               # ex. « Mercredi »
  *   next_hours: sensor.xxx
- *   next_cancelled: sensor.xxx
  *   next_cancelled_text: sensor.xxx
+ *   today_cancelled: sensor.xxx          # (facultatif, ancien) nombre : utilisé seulement si le texte est vide
+ *   next_cancelled: sensor.xxx           # (facultatif, ancien)
  *   average: sensor.xxx                  # (ou liste d'entités par priorité) affiché seulement si numérique
  *   average_prefix: sensor.xxx_overall_average   # prend la dernière période (3, 2, 1) non vide
  *                                        # (déduit automatiquement de `class` si absent : xxx_class -> xxx_overall_average)
@@ -2663,7 +2663,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
  * Sans `children` : fonctionne comme avant (une seule vue, pas de sélecteur).
  */
 
-const PTC_VERSION = "0.2.1";
+const PTC_VERSION = "0.2.2";
 
 class PronoteTabsCard extends HTMLElement {
   constructor() {
@@ -3124,17 +3124,27 @@ class PronoteTabsCard extends HTMLElement {
 
     const block = (k, hoursId, labelId, cntId, txtId, defLabel) => {
       const b = q(`.s-block[data-k="${k}"]`);
-      b.hidden = !(hoursId || cntId);
+      b.hidden = !(hoursId || cntId || txtId);
       b.querySelector(".s-day").textContent = (labelId && st(labelId)) || defLabel;
       const h = st(hoursId);
       b.querySelector(".s-hours").textContent = h ? String(h).replace(/\s+-\s+/g, " – ") : "—";
-      const n = parseInt(st(cntId), 10) || 0;
+
+      // Le texte est la source principale (ex. « 1 cours annulé, 2 cours modifiés »), le compteur numérique reste un repli
+      const txt = String(st(txtId) || "").trim();
+      let n = 0;
+      if (txt) {
+        (txt.match(/\d+/g) || []).forEach((x) => (n += Number(x)));
+        if (!n) n = 1; // texte sans chiffre : on affiche quand même l'alerte
+      } else {
+        n = parseInt(st(cntId), 10) || 0;
+      }
+      const full = txt || (n > 0 ? `${n} cours annulé${n > 1 ? "s" : ""}/modifié${n > 1 ? "s" : ""}` : "");
+
       const al = b.querySelector(".s-pill");
       al.hidden = n <= 0;
       al.classList.toggle("bad", n >= 2);
       al.classList.toggle("warn", n === 1);
-      const full = st(txtId) || `${n} cours annulé${n > 1 ? "s" : ""}/modifié${n > 1 ? "s" : ""}`;
-      if (n > 0) al.querySelector(".s-pill-t").textContent = `${n} annulé${n > 1 ? "s" : ""}`;
+      if (n > 0) al.querySelector(".s-pill-t").textContent = full.replace(/\bcours\s+/gi, ""); // « 1 annulé, 2 modifiés »
       b.title = n > 0 ? full : "";
     };
 
