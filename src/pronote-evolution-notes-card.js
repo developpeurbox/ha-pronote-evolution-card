@@ -6,7 +6,7 @@
  * Exemple :
  *   type: custom:pronote-evolution-notes-card
  *   child: pronote_nom_prenom
- *   default_period: current      # ou trimestre_1, trimestre_2...
+ *   default_period: auto         # auto (défaut) = dernière période ayant des notes, ou current, trimestre_1...
  *   max_items: 8                 # 0 = tout afficher
  *   sort: date                   # tri par défaut : date (date de la note) ou received (date de réception)
  *   show_legend: true
@@ -14,7 +14,7 @@
  *   show_version: false          # true = affiche la version en bas de la carte
  */
 
-const PNC_VERSION = '0.1.1';
+const PNC_VERSION = '0.2.0';
 
 const pncN = (s) => parseFloat(String(s).replace(',', '.'));
 const pncFr = (x, d = 1) => (isNaN(x) ? '–' : x.toFixed(d).replace('.', ','));
@@ -42,6 +42,7 @@ class PronoteNotesCard extends HTMLElement {
     super();
     this.attachShadow({ mode: 'open' });
     this._period = null;
+    this._auto = true;
     this._sig = '';
     this._expanded = false;
     this._sort = 'date';
@@ -54,7 +55,7 @@ class PronoteNotesCard extends HTMLElement {
   static getStubConfig(hass) {
     const id = Object.keys(hass.states).find((e) => /^sensor\..+_overall_average$/.test(e));
     const child = id ? id.replace(/^sensor\./, '').replace(/_overall_average$/, '') : 'pronote_nom_prenom';
-    return { child, default_period: 'current' };
+    return { child, default_period: 'auto' };
   }
 
   setConfig(config) {
@@ -65,7 +66,7 @@ class PronoteNotesCard extends HTMLElement {
     }
     if (!child) throw new Error('Renseigne "child" (ex. pronote_nom_prenom)');
     this._config = {
-      default_period: 'current',
+      default_period: 'auto',
       show_legend: true,
       max_items: 8,
       ok_threshold: 10,
@@ -74,7 +75,8 @@ class PronoteNotesCard extends HTMLElement {
       child,
     };
     this._sort = this._config.sort === 'received' ? 'received' : 'date';
-    this._period = this._config.default_period || 'current';
+    this._auto = (this._config.default_period || 'auto') === 'auto';
+    this._period = this._auto ? 'current' : this._config.default_period;
     this._expanded = false;
     this._sig = '';
     if (this._hass) this._render();
@@ -269,6 +271,16 @@ class PronoteNotesCard extends HTMLElement {
     };
     const prev = this._previousPeriods();
     const all = [...prev, cur];
+    if (this._auto) {
+      const hasGrades = (p) => {
+        const s = h.states[p.gradesId];
+        if (!s) return false;
+        const n = parseInt(s.state, 10);
+        return (Array.isArray(s.attributes.grades) && s.attributes.grades.length > 0) || (!isNaN(n) && n > 0);
+      };
+      const found = [...all].reverse().find(hasGrades);
+      this._period = (found || cur).key;
+    }
     const sel = all.find((p) => p.key === this._period) || cur;
 
     const st = h.states[sel.gradesId];
@@ -399,6 +411,7 @@ class PronoteNotesCard extends HTMLElement {
     this.shadowRoot.querySelectorAll('.chip').forEach((el) =>
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        this._auto = false;
         this._period = el.dataset.p;
         this._expanded = false;
         this._sig = '';
@@ -467,7 +480,10 @@ class PronoteNotesCardEditor extends HTMLElement {
         .map((id) => id.replace(/^sensor\./, '').replace(/_overall_average$/, ''));
       const child = this._config.child || children[0] || '';
       const prefix = `sensor.${child}_grades_`;
-      const periodOpts = [{ value: 'current', label: 'Période en cours' }].concat(
+      const periodOpts = [
+        { value: 'auto', label: 'Automatique (dernière période avec notes)' },
+        { value: 'current', label: 'Période en cours' },
+      ].concat(
         Object.keys(states)
           .filter((id) => id.startsWith(prefix))
           .map((id) => {
