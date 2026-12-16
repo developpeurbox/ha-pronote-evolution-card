@@ -14,7 +14,7 @@
  *   show_version: false          # true = affiche la version en bas de la carte
  */
 
-const PNC_VERSION = '0.2.0';
+const PNC_VERSION = '0.3.0';
 
 const pncN = (s) => parseFloat(String(s).replace(',', '.'));
 const pncFr = (x, d = 1) => (isNaN(x) ? '–' : x.toFixed(d).replace('.', ','));
@@ -46,6 +46,7 @@ class PronoteNotesCard extends HTMLElement {
     this._sig = '';
     this._expanded = false;
     this._sort = 'date';
+    this._hist = {};
   }
 
   static getConfigElement() {
@@ -102,7 +103,12 @@ class PronoteNotesCard extends HTMLElement {
 
   _ids() {
     const c = this._config.child;
-    const ids = [`sensor.${c}_current_period`, `sensor.${c}_grades`, `sensor.${c}_averages`];
+    const ids = [
+      `sensor.${c}_current_period`,
+      `sensor.${c}_active_periods`,
+      `sensor.${c}_grades`,
+      `sensor.${c}_averages`,
+    ];
     const pg = `sensor.${c}_grades_`;
     const pa = `sensor.${c}_averages_`;
     Object.keys(this._hass.states).forEach((id) => {
@@ -141,6 +147,29 @@ class PronoteNotesCard extends HTMLElement {
       .sort((a, b) => a.key.localeCompare(b.key, 'fr', { numeric: true }));
   }
 
+  // Noms normalisés des périodes actives (sensor.<child>_active_periods), lecture tolérante des attributs
+  _activePeriodNames() {
+    const out = new Set();
+    const st = this._hass.states[`sensor.${this._config.child}_active_periods`];
+    if (!st) return out;
+    const norm = (x) =>
+      String(x || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]/g, '');
+    Object.values(st.attributes || {}).forEach((v) => {
+      if (!Array.isArray(v)) return;
+      v.forEach((it) => {
+        if (typeof it === 'string') out.add(norm(it));
+        else if (it && typeof it === 'object') {
+          ['name', 'period_name', 'key', 'period_key'].forEach((f) => it[f] && out.add(norm(it[f])));
+        }
+      });
+    });
+    return out;
+  }
+
   // Couleur de matière récupérée des capteurs "averages" (si disponible)
   _subjectColors() {
     const c = this._config.child;
@@ -171,7 +200,7 @@ class PronoteNotesCard extends HTMLElement {
    * toute première ouverture n'ont pas de date de réception connue (0) : on les trie
    * alors d'après leur date de note.
    */
-  _stamps(grades, periodKey) {
+  _stamps(grades, periodKey, gradesId) {
     const storeKey = `pronote-evolution-notes-card:${this._config.child}:${periodKey}`;
     let store = null;
     try {
@@ -183,12 +212,10 @@ class PronoteNotesCard extends HTMLElement {
     if (baseline && !grades.length) return grades.map(() => 0);
     if (baseline) store = {};
     const now = Date.now();
-    const seen = {};
     let dirty = false;
-    const out = grades.map((g) => {
-      const base = [g.subject, g.date, g.grade, g.out_of, g.comment].map((x) => String(x ?? '')).join('|');
-      seen[base] = (seen[base] || 0) + 1;
-      const k = seen[base] > 1 ? `${base}#${seen[base]}` : base;
+    const keys = this._noteKeys(grades);
+    const out = grades.map((g, i) => {
+      const k = keys[i];
       if (!(k in store)) {
         store[k] = baseline ? 0 : now;
         dirty = true;
@@ -202,7 +229,65 @@ class PronoteNotesCard extends HTMLElement {
         /* stockage indisponible : on ignore */
       }
     }
+    // Si l'historique du capteur est disponible, il prime : il donne le vrai moment d'arrivée de la note
+    const hist = this._hist[gradesId];
+    if (hist && hist.ok) return keys.map((k, i) => (k in hist.map ? hist.map[k] : out[i]));
     return out;
+  }
+
+  _noteKeys(grades) {
+    const seen = {};
+    return grades.map((g) => {
+      const base = [g.subject, g.date, g.grade, g.out_of, g.comment].map((x) => String(x ?? '')).join('|');
+      seen[base] = (seen[base] || 0) + 1;
+      return seen[base] > 1 ? `${base}#${seen[base]}` : base;
+    });
+  }
+
+  /*
+   * Date de réception d'après l'historique du recorder : pour chaque note, premier état du capteur
+   * qui la contient. Les notes déjà présentes au début de la fenêtre (45 jours) valent 0 (date inconnue).
+   * Fonctionne sur tous les appareils, sans dépendre du localStorage.
+   */
+  _loadHistory(gradesId, lu) {
+    const prev = this._hist[gradesId];
+    if (prev && prev.lu === lu) return;
+    const entry = { lu, map: prev ? prev.map : {}, ok: prev ? prev.ok : false };
+    this._hist[gradesId] = entry;
+    if (!this._hass || !this._hass.callWS) return;
+    const startMs = Date.now() - 45 * 864e5;
+    this._hass
+      .callWS({
+        type: 'history/history_during_period',
+        start_time: new Date(startMs).toISOString(),
+        entity_ids: [gradesId],
+        include_start_time_state: true,
+        significant_changes_only: false,
+        minimal_response: false,
+        no_attributes: false,
+      })
+      .then((res) => {
+        const rows = (res && res[gradesId]) || [];
+        const map = {};
+        let ok = false;
+        rows.forEach((r, i) => {
+          const gl = r && r.a && r.a.grades;
+          if (!Array.isArray(gl)) return;
+          ok = true;
+          const ts = typeof r.lu === 'number' ? r.lu * 1000 : Date.parse(r.last_updated);
+          const baselineRow = i === 0 && (isNaN(ts) || ts <= startMs + 60000);
+          this._noteKeys(gl).forEach((k) => {
+            if (!(k in map)) map[k] = baselineRow || isNaN(ts) ? 0 : ts;
+          });
+        });
+        entry.map = map;
+        entry.ok = ok;
+        this._sig = '';
+        this._render();
+      })
+      .catch(() => {
+        /* historique indisponible : on garde le repli localStorage */
+      });
   }
 
   _row(g, colors, rec) {
@@ -278,14 +363,29 @@ class PronoteNotesCard extends HTMLElement {
         const n = parseInt(s.state, 10);
         return (Array.isArray(s.attributes.grades) && s.attributes.grades.length > 0) || (!isNaN(n) && n > 0);
       };
-      const found = [...all].reverse().find(hasGrades);
-      this._period = (found || cur).key;
+      // Périodes actives (précédentes + en cours) d'après sensor.<child>_active_periods
+      const names = this._activePeriodNames();
+      const norm = (x) =>
+        String(x || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]/g, '');
+      let cands = all;
+      if (names.size) {
+        const f = all.filter((p) => p.key === 'current' || names.has(norm(p.key)) || names.has(norm(p.label)));
+        if (f.length) cands = f;
+      }
+      // Dernière période active ayant des notes, sinon la période active la plus récente
+      const found = [...cands].reverse().find(hasGrades);
+      this._period = (found || cands[cands.length - 1] || cur).key;
     }
     const sel = all.find((p) => p.key === this._period) || cur;
 
     const st = h.states[sel.gradesId];
     const raw = ((st && st.attributes.grades) || []).slice();
-    const stamps = this._stamps(raw, sel.key);
+    if (st) this._loadHistory(sel.gradesId, st.last_updated);
+    const stamps = this._stamps(raw, sel.key, sel.gradesId);
     const items = raw.map((g, i) => ({ g, rec: stamps[i] || 0, day: pncDay(g.date) }));
     const eff = (it) => (it.rec > 0 ? it.rec : it.day);
     items.sort((a, b) =>
