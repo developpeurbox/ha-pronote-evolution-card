@@ -2718,7 +2718,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
 /* ===== pronote-evolution-tabs-card.js ===== */
 (() => {
 /*
- * pronote-evolution-tabs-card.js  (v0.3.0)
+ * pronote-evolution-tabs-card.js  (v0.3.1)
  * Sélecteur d'enfants + carte d'en-tête + onglets segmentés (icônes, badges).
  * Chaque onglet affiche une autre carte (JS ou native). Éditeur visuel inclus.
  *
@@ -2770,7 +2770,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
  * Sans `children` : fonctionne comme avant (une seule vue, pas de sélecteur).
  */
 
-const PTC_VERSION = "0.3.0";
+const PTC_VERSION = "0.3.1";
 
 class PronoteTabsCard extends HTMLElement {
   constructor() {
@@ -3558,6 +3558,9 @@ const PTC_LABELS = {
   badge_attribute: "Badge : attribut (facultatif)",
   badge_unread: "Badge : non lus seulement",
   name: "Nom (prénom de l'enfant ou titre de la vue)",
+  show_summary: "Afficher le résumé",
+  alert_tab: "Onglet ouvert au clic sur « Aujourd'hui » ou le prochain jour",
+  navigation_path: "Page ouverte au clic sur le haut du résumé (facultatif)",
   slug: "Identifiant (remplace ${slug}, ex. enfant1)",
 };
 
@@ -3792,15 +3795,39 @@ class PronoteTabsCardEditor extends HTMLElement {
     this.appendChild(hb.det);
 
     // --- résumé commun
-    const hs = this._block("Résumé de l'enfant (automatique ; YAML facultatif : prefix, alert_tab, navigation_path)", "summary");
-    hs.det.appendChild(
-      this._yaml(cfg.summary, (v) => {
-        if (v && Object.keys(v).length) cfg.summary = v;
-        else delete cfg.summary;
+    const h4 = document.createElement("div");
+    h4.className = "ptc-h";
+    h4.textContent = "Résumé de l'enfant";
+    this.appendChild(h4);
+    this.appendChild(this._hintEl("Classe, horaires, cours annulés ou modifiés et moyenne sont calculés automatiquement."));
+
+    const sum = cfg.summary && typeof cfg.summary === "object" ? cfg.summary : {};
+    const tabNames = cfg.tabs.map((t) => t.label).filter(Boolean);
+    const schema = [
+      { name: "show_summary", selector: { boolean: {} } },
+      { name: "alert_tab", selector: { select: { mode: "dropdown", custom_value: true, options: tabNames } } },
+      { name: "navigation_path", selector: { navigation: {} } },
+    ];
+    const sumData = {
+      show_summary: cfg.summary !== false,
+      alert_tab: sum.alert_tab ?? tabNames.find((n) => n.toLowerCase() === "cours"),
+      navigation_path: sum.navigation_path,
+    };
+    this.appendChild(
+      this._form(schema, sumData, (v) => {
+        if (v.show_summary === false) cfg.summary = false;
+        else {
+          const out = cfg.summary && typeof cfg.summary === "object" ? { ...cfg.summary } : {};
+          ["alert_tab", "navigation_path"].forEach((k) => {
+            if (v[k] === undefined || v[k] === null || v[k] === "") delete out[k];
+            else out[k] = v[k];
+          });
+          if (Object.keys(out).length) cfg.summary = out;
+          else delete cfg.summary;
+        }
         this._emit();
       })
     );
-    this.appendChild(hs.det);
 
     // --- onglets
     const h3 = document.createElement("div");
