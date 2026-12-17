@@ -2718,7 +2718,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
 /* ===== pronote-evolution-tabs-card.js ===== */
 (() => {
 /*
- * pronote-evolution-tabs-card.js  (v0.3.1)
+ * pronote-evolution-tabs-card.js  (v0.3.2)
  * Sélecteur d'enfants + carte d'en-tête + onglets segmentés (icônes, badges).
  * Chaque onglet affiche une autre carte (JS ou native). Éditeur visuel inclus.
  *
@@ -2770,7 +2770,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
  * Sans `children` : fonctionne comme avant (une seule vue, pas de sélecteur).
  */
 
-const PTC_VERSION = "0.3.1";
+const PTC_VERSION = "0.3.2";
 
 class PronoteTabsCard extends HTMLElement {
   constructor() {
@@ -3502,13 +3502,6 @@ class PronoteTabsCard extends HTMLElement {
 /*                         Éditeur visuel                            */
 /* ---------------------------------------------------------------- */
 
-// Affichage : ce qui est montré ou non
-const PTC_DISPLAY_SCHEMA = [
-  { name: "default_tab", selector: { number: { min: 0, max: 20, mode: "box" } } },
-  { name: "show_icons", selector: { boolean: {} } },
-  { name: "show_version", selector: { boolean: {} } },
-];
-
 // Personnalisation : design et couleurs
 const PTC_STYLE_SCHEMA = [
   { name: "bar_color", selector: { text: {} } },
@@ -3520,8 +3513,6 @@ const PTC_STYLE_SCHEMA = [
   { name: "chip_active_color", selector: { text: {} } },
   { name: "radius", selector: { text: {} } },
 ];
-
-const PTC_GLOBAL_SCHEMA = [...PTC_DISPLAY_SCHEMA, ...PTC_STYLE_SCHEMA];
 
 const PTC_TAB_SCHEMA = [
   { name: "label", selector: { text: {} } },
@@ -3541,9 +3532,7 @@ const PTC_CHILD_SCHEMA = [
 ];
 
 const PTC_LABELS = {
-  default_tab: "Onglet par défaut (0 = premier)",
-  show_icons: "Afficher les icônes des onglets",
-  show_version: "Afficher la version",
+  default_tab: "Onglet par défaut",
   bar_color: "Couleur de la barre",
   active_color: "Couleur de l'onglet actif",
   text_color: "Couleur du texte",
@@ -3702,6 +3691,8 @@ class PronoteTabsCardEditor extends HTMLElement {
     style.textContent = `
       .ptc-block { border: 1px solid var(--divider-color); border-radius: 12px; padding: 4px 12px 12px; margin: 12px 0; }
       .ptc-block summary { cursor: pointer; font-weight: 500; padding: 10px 0; }
+      .ptc-toggles { margin: 4px 0 16px; }
+      .ptc-toggles label { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; cursor: pointer; }
       .ptc-row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
       .ptc-row button {
         background: var(--secondary-background-color); color: var(--primary-text-color);
@@ -3716,31 +3707,68 @@ class PronoteTabsCardEditor extends HTMLElement {
 
     // --- affichage
     const cfg = this._config;
-    const data = { default_tab: cfg.default_tab ?? 0, show_icons: cfg.show_icons !== false, show_version: cfg.show_version === true };
-    PTC_GLOBAL_SCHEMA.forEach((s) => {
-      if (!(s.name in data)) data[s.name] = cfg[s.name];
-    });
+    const data = {};
+    PTC_STYLE_SCHEMA.forEach((s) => (data[s.name] = cfg[s.name]));
     const onGlobal = (schema) => (v) => {
       schema.forEach((s) => {
         const val = v[s.name];
         if (val === "" || val === undefined || val === null) delete cfg[s.name];
         else cfg[s.name] = val;
       });
-      if (cfg.show_icons === true) delete cfg.show_icons;
-      if (cfg.show_version === false) delete cfg.show_version;
       this._emit();
     };
+
+    // --- affichage : onglet par défaut (liste des onglets)
     const hDisp = document.createElement("div");
     hDisp.className = "ptc-h";
     hDisp.textContent = "Affichage";
     this.appendChild(hDisp);
-    this.appendChild(this._form(PTC_DISPLAY_SCHEMA, data, onGlobal(PTC_DISPLAY_SCHEMA)));
+    const tabSchema = () => [
+      {
+        name: "default_tab",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: cfg.tabs.map((t, i) => ({ value: String(i), label: t.label || `Onglet ${i + 1}` })),
+          },
+        },
+      },
+    ];
+    const tabForm = this._form(tabSchema(), { default_tab: String(cfg.default_tab ?? 0) }, (v) => {
+      const n = Number(v.default_tab);
+      if (n > 0) cfg.default_tab = n;
+      else delete cfg.default_tab;
+      this._emit();
+    });
+    this._refreshTabList = () => (tabForm.schema = tabSchema());
+    this.appendChild(tabForm);
 
     // --- personnalisation (design et couleurs)
     const sb = this._block("Personnalisation (design et couleurs)", "style");
     sb.det.appendChild(
       this._hintEl("Couleurs au format CSS (ex. #03a9f4, rgba(0,0,0,.3), var(--primary-color)) et arrondi (ex. 18px). Vide = couleurs du thème.")
     );
+    const toggles = document.createElement("div");
+    toggles.className = "ptc-toggles";
+    // [clé, libellé, valeur par défaut]
+    [
+      ["show_icons", "Afficher les icônes des onglets", true],
+      ["show_version", "Afficher la version", false],
+    ].forEach(([key, text, def]) => {
+      const row = document.createElement("label");
+      const span = document.createElement("span");
+      span.textContent = text;
+      const sw = document.createElement("ha-switch");
+      sw.checked = cfg[key] ?? def;
+      sw.addEventListener("change", () => {
+        if (sw.checked === def) delete cfg[key];
+        else cfg[key] = sw.checked;
+        this._emit();
+      });
+      row.append(span, sw);
+      toggles.appendChild(row);
+    });
+    sb.det.appendChild(toggles);
     sb.det.appendChild(this._form(PTC_STYLE_SCHEMA, data, onGlobal(PTC_STYLE_SCHEMA)));
     this.appendChild(sb.det);
 
@@ -3926,6 +3954,7 @@ class PronoteTabsCardEditor extends HTMLElement {
             if (v.badge_unread) tab.badge.unread = true;
           } else if (tab.badge !== false) delete tab.badge;
           sum.textContent = `${i + 1}. ${tab.label || "Onglet"}`;
+          this._refreshTabList();
           this._emit();
         }
       )
