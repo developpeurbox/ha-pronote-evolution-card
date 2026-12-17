@@ -2718,7 +2718,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
 /* ===== pronote-evolution-tabs-card.js ===== */
 (() => {
 /*
- * pronote-evolution-tabs-card.js  (v0.2.2)
+ * pronote-evolution-tabs-card.js  (v0.3.0)
  * Sélecteur d'enfants + carte d'en-tête + onglets segmentés (icônes, badges).
  * Chaque onglet affiche une autre carte (JS ou native). Éditeur visuel inclus.
  *
@@ -2741,21 +2741,12 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
  *     #     `entities` accepte aussi un préfixe d'enfant (ex. pronote_nom_prenom) : informations + discussions non lues
  *     # Pastille ou onglet dont la carte est une carte messagerie (custom:pronote-evolution-messagerie-card) : le badge est
  *     # AUTOMATIQUE = informations non lues + discussions non lues des enfants de cette carte. `badge: false` le masque.
- * summary:                    # résumé intégré (avatar, classe, heures du jour / prochain jour, cours modifiés)
- *   class: sensor.xxx_${slug}_class
- *   updated: sensor.xxx
- *   today_hours: sensor.xxx
- *   today_cancelled_text: sensor.xxx     # texte (ex. « 1 cours annulé, 2 cours modifiés » ou vide) : affiché dans la pastille
- *   next_label: sensor.xxx               # ex. « Mercredi »
- *   next_hours: sensor.xxx
- *   next_cancelled_text: sensor.xxx
- *   today_cancelled: sensor.xxx          # (facultatif, ancien) nombre : utilisé seulement si le texte est vide
- *   next_cancelled: sensor.xxx           # (facultatif, ancien)
- *   average: sensor.xxx                  # (ou liste d'entités par priorité) affiché seulement si numérique
- *   average_prefix: sensor.xxx_overall_average   # prend la dernière période (3, 2, 1) non vide
- *                                        # (déduit automatiquement de `class` si absent : xxx_class -> xxx_overall_average)
- *   alert_tab: Cours                     # onglet ouvert au clic sur « cours modifié » (libellé, id ou index)
- *   navigation_path: /dashboard/xxx      # facultatif : tap sur le résumé
+ * summary:                    # résumé intégré, AUTOMATIQUE : tout est calculé à partir des capteurs hass-pronote
+ *                             # trouvés avec le slug (sensor.xxx_${slug}_today_s_timetable). Rien à renseigner.
+ *   prefix: pronote_nom_${slug}   # facultatif, si la détection automatique ne convient pas
+ *   alert_tab: Cours          # onglet ouvert au clic sur « cours modifié » (libellé, id ou index)
+ *   navigation_path: /dashboard/xxx   # facultatif : tap sur le résumé
+ *                             # `summary: false` masque le résumé
  * header:                     # (facultatif) carte supplémentaire sous le résumé
  *   type: custom:mushroom-template-card
  *   ...
@@ -2779,7 +2770,7 @@ console.info(`%c PRONOTE-EVOLUTION-NOTES-CARD %c v${PNC_VERSION} `, 'background:
  * Sans `children` : fonctionne comme avant (une seule vue, pas de sélecteur).
  */
 
-const PTC_VERSION = "0.2.2";
+const PTC_VERSION = "0.3.0";
 
 class PronoteTabsCard extends HTMLElement {
   constructor() {
@@ -2886,11 +2877,61 @@ class PronoteTabsCard extends HTMLElement {
     }
     return {
       single: false,
-      summary: this._subst(child.summary || this._config.summary || null, vars),
+      summary: this._summaryConfig(child, vars),
       header: this._subst(child.header || this._config.header || null, vars),
       tabs: this._subst(child.tabs || this._config.tabs || [], vars),
       badge: this._subst(child.badge || null, vars),
     };
+  }
+
+  _summaryConfig(child, vars) {
+    const s = child.summary ?? this._config.summary;
+    if (s === false) return null;
+    return this._subst(s && typeof s === "object" ? s : {}, vars);
+  }
+
+  // Préfixe des capteurs hass-pronote d'un enfant, ex. « pronote_nom_prenom »
+  _findPrefix(slug) {
+    if (!slug || !this._hass) return null;
+    const re = new RegExp(`^sensor\\.((?:.+_)?${slug.replace(/[^a-z0-9_]/gi, "_")})_today_s_timetable$`, "i");
+    const hits = Object.keys(this._hass.states)
+      .map((id) => id.match(re))
+      .filter(Boolean)
+      .map((m) => m[1]);
+    return hits.find((p) => p.startsWith("pronote_")) || hits[0] || null;
+  }
+
+  // Heures et changements d'un capteur d'emploi du temps (today_s_timetable / next_day_s_timetable)
+  _dayInfo(entity, onlyToday) {
+    const a = (this._hass.states[entity] && this._hass.states[entity].attributes) || {};
+    const date = (v) => {
+      const d = v ? new Date(v) : null;
+      return d && !isNaN(d) ? d : null;
+    };
+    const isToday = (d) => !!d && d.toDateString() === new Date().toDateString();
+    let lessons = Array.isArray(a.lessons) ? a.lessons : [];
+    let start = date(a.day_start_at);
+    let end = date(a.day_end_at);
+    if (onlyToday) {
+      // capteur pas encore rafraîchi : on ignore les cours d'un autre jour
+      lessons = lessons.filter((l) => isToday(date(l.start_at)));
+      if (!isToday(start)) start = end = null;
+    }
+
+    // un cours annulé mais remplacé par le même cours à la même heure ne compte pas
+    const cancelled = lessons.filter(
+      (l) => l.canceled && !lessons.some((o) => !o.canceled && o.start_at === l.start_at && o.lesson === l.lesson)
+    ).length;
+    const modified = lessons.filter((l) => !l.canceled && l.status).length;
+
+    const hm = (d) => d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    const hours = lessons.length && start && end ? `${hm(start)} – ${hm(end)}` : "Pas cours";
+
+    const ref = start || date(lessons[0] && lessons[0].start_at);
+    const wd = ref ? ref.toLocaleDateString("fr-FR", { weekday: "long" }) : "";
+    const weekday = wd ? wd[0].toUpperCase() + wd.slice(1) : "";
+
+    return { hours, cancelled, modified, weekday };
   }
 
   async _createCard(cfg) {
@@ -3012,7 +3053,7 @@ class PronoteTabsCard extends HTMLElement {
         .s-pill.warn { background: rgba(255,167,38,.16); color: #ffb74d; }
         .s-pill.bad { background: rgba(244,67,54,.18); color: #ff8a80; }
         .s-go { --mdc-icon-size: 18px; flex-shrink: 0; color: var(--secondary-text-color); opacity: 0.7; }
-        .s-block[hidden], .s-class[hidden], .s-upd[hidden], .s-avg[hidden], .s-pill[hidden] { display: none; }
+        .summary[hidden], .s-class[hidden], .s-upd[hidden], .s-avg[hidden], .s-pill[hidden] { display: none; }
         .version { text-align: right; font-size: 0.7em; opacity: 0.5; margin-top: 8px; }
         .version[hidden] { display: none; }
         .content > div { display: none; }
@@ -3211,67 +3252,60 @@ class PronoteTabsCard extends HTMLElement {
       return v === undefined || v === null || v === "" || v === "unknown" || v === "unavailable" || v === "none" || v === "None" ? null : v;
     };
 
+    let prefix = null; // ex. « pronote_nom_prenom »
+
     const avgCandidates = () => {
       const out = [];
       const add = (id) => {
         if (id && !out.includes(id)) out.push(id);
       };
-      if (Array.isArray(cfg.average)) cfg.average.forEach(add);
-      else add(cfg.average);
-
-      let prefix = cfg.average_prefix;
-      if (!prefix && cfg.class) {
-        const m = String(cfg.class).match(/^(.*)_class$/);
-        if (m) prefix = m[1] + "_overall_average";
-      }
-      if (prefix && this._hass) {
+      const avgPrefix = `sensor.${prefix}_overall_average`;
+      if (this._hass) {
         const num = (id) => {
           const m =
             id.match(/(\d+)$/) || String((this._hass.states[id].attributes || {}).period_key || "").match(/(\d+)$/);
           return m ? Number(m[1]) : -1;
         };
         Object.keys(this._hass.states)
-          .filter((id) => id.startsWith(prefix))
+          .filter((id) => id.startsWith(avgPrefix))
           .sort((x, y) => num(y) - num(x))
           .forEach(add);
       }
       return out;
     };
 
-    const block = (k, hoursId, labelId, cntId, txtId, defLabel) => {
+    const block = (k, info, label) => {
       const b = q(`.s-block[data-k="${k}"]`);
-      b.hidden = !(hoursId || cntId || txtId);
-      b.querySelector(".s-day").textContent = (labelId && st(labelId)) || defLabel;
-      const h = st(hoursId);
-      b.querySelector(".s-hours").textContent = h ? String(h).replace(/\s+-\s+/g, " – ") : "—";
+      b.querySelector(".s-day").textContent = label;
+      b.querySelector(".s-hours").textContent = info.hours;
 
-      // Le texte est la source principale (ex. « 1 cours annulé, 2 cours modifiés »), le compteur numérique reste un repli
-      const txt = String(st(txtId) || "").trim();
-      let n = 0;
-      if (txt) {
-        (txt.match(/\d+/g) || []).forEach((x) => (n += Number(x)));
-        if (!n) n = 1; // texte sans chiffre : on affiche quand même l'alerte
-      } else {
-        n = parseInt(st(cntId), 10) || 0;
-      }
-      const full = txt || (n > 0 ? `${n} cours annulé${n > 1 ? "s" : ""}/modifié${n > 1 ? "s" : ""}` : "");
+      const pl = (n, w) => `${n} ${w}${n > 1 ? "s" : ""}`;
+      const parts = [];
+      if (info.cancelled) parts.push(pl(info.cancelled, "annulé"));
+      if (info.modified) parts.push(pl(info.modified, "modifié"));
+      const n = info.cancelled + info.modified;
 
       const al = b.querySelector(".s-pill");
       al.hidden = n <= 0;
       al.classList.toggle("bad", n >= 2);
       al.classList.toggle("warn", n === 1);
-      if (n > 0) al.querySelector(".s-pill-t").textContent = full.replace(/\bcours\s+/gi, ""); // « 1 annulé, 2 modifiés »
-      b.title = n > 0 ? full : "";
+      al.querySelector(".s-pill-t").textContent = parts.join(", ");
+      b.title = parts.join(", ");
     };
 
     const update = () => {
       if (!this._hass) return;
-      const cls = st(cfg.class);
+      if (!prefix) prefix = cfg.prefix ? String(cfg.prefix).replace(/^sensor\./, "") : this._findPrefix(vars.slug);
+      el.hidden = !prefix;
+      if (el.parentElement) el.parentElement.hidden = !prefix;
+      if (!prefix) return;
+
+      const cls = st(`sensor.${prefix}_class`);
       const c = q(".s-class");
       c.hidden = !cls;
       c.textContent = cls || "";
 
-      const upd = st(cfg.updated);
+      const upd = st(`sensor.${prefix}_derniere_mise_a_jour`);
       const u = q(".s-upd");
       u.hidden = !upd;
       u.textContent = upd ? `MàJ ${upd}` : "";
@@ -3294,8 +3328,9 @@ class PronoteTabsCard extends HTMLElement {
       a.querySelector(".s-avg-v").textContent = isNaN(n) ? "" : String(Math.round(n * 100) / 100).replace(".", ",");
       a.querySelector(".s-avg-t").textContent = isNaN(n) ? "" : tag;
 
-      block("today", cfg.today_hours, null, cfg.today_cancelled, cfg.today_cancelled_text, "Aujourd'hui");
-      block("next", cfg.next_hours, cfg.next_label, cfg.next_cancelled, cfg.next_cancelled_text, "Prochain cours");
+      block("today", this._dayInfo(`sensor.${prefix}_today_s_timetable`, true), "Aujourd'hui");
+      const next = this._dayInfo(`sensor.${prefix}_next_day_s_timetable`, false);
+      block("next", next, next.weekday || "Prochain cours");
     };
 
     return { el, update };
@@ -3757,7 +3792,7 @@ class PronoteTabsCardEditor extends HTMLElement {
     this.appendChild(hb.det);
 
     // --- résumé commun
-    const hs = this._block("Résumé de l'enfant (YAML : heures du jour / prochain jour, cours modifiés)", "summary");
+    const hs = this._block("Résumé de l'enfant (automatique ; YAML facultatif : prefix, alert_tab, navigation_path)", "summary");
     hs.det.appendChild(
       this._yaml(cfg.summary, (v) => {
         if (v && Object.keys(v).length) cfg.summary = v;
