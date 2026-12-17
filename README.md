@@ -126,7 +126,7 @@ title: Absences et retards  # facultatif
 
 Les boutons de période (T1, T2, S1…) sont créés automatiquement à partir des capteurs `…_absences_*` et `…_delays_*` trouvés.
 
-### 🗂️ Onglets
+## 🗂️ Onglets
 
 La carte à onglets regroupe les autres cartes, avec un sélecteur d'enfants. Exemple minimal :
 
@@ -146,13 +146,14 @@ tabs:
     card: { type: custom:pronote-evolution-absences-retards-card, child: "pronote_nom_${slug}" }
 ```
 
-`${name}`, `${slug}` et les variables `vars` sont remplacés dans toute la configuration. Toutes les options (résumé, badges, couleurs…) sont décrites en tête de `src/pronote-evolution-tabs-card.js` et dans l'éditeur visuel.
+`${name}`, `${slug}` et les variables `vars` sont remplacés dans toute la configuration. Toutes les options sont décrites en tête de `src/pronote-evolution-tabs-card.js`.
 
 - **Sélecteur (enfants et vues)** : chaque entrée est une pastille, soit un enfant avec ses onglets, soit une vue à carte unique (ex. une pastille « Messages » avec `card:`).
-- **Badge de non lus automatique** : une pastille ou un onglet dont la carte est la carte messagerie affiche le nombre de non lus (informations non lues + discussions non lues). `badge: false` le masque, un `badge:` explicite reste prioritaire (avec `unread: true`, il accepte des entités ou des préfixes d'enfant comme `pronote_nom_prenom`), et `debug: true` détaille le calcul dans la console.
-- **Éditeur** : les réglages d'affichage (onglet par défaut, icônes des onglets, version) sont séparés de la personnalisation (design et couleurs).
+- **Résumé de l'enfant** : affiché automatiquement, sans capteur à renseigner. La carte retrouve les capteurs hass-pronote grâce au `slug` (classe, horaires du jour et du prochain jour, cours annulés ou modifiés, moyenne). `prefix:` permet de forcer le préfixe des capteurs, et `summary: false` masque le résumé.
+- **Clic sur le résumé** : « Aujourd'hui » ou le prochain jour ouvre l'onglet `alert_tab` (par défaut `Cours`, s'il existe). `navigation_path` ouvre une page au clic sur le haut du résumé.
+- **Badge de non lus automatique** : une pastille ou un onglet dont la carte est la carte messagerie affiche le nombre de non lus (informations et discussions). `badge: false` le masque et un `badge:` explicite reste prioritaire (avec `unread: true`, il accepte des entités ou des préfixes d'enfant comme `pronote_nom_prenom`). `debug: true` détaille le calcul dans la console.
+- **Éditeur visuel** : l'onglet par défaut se choisit dans une liste (« Affichage »). Les icônes des onglets, la version, les couleurs et l'arrondi sont dans « Personnalisation ». La section « Résumé de l'enfant » permet de l'afficher ou non, et de choisir l'onglet et la page ouverts au clic.
 
-> `show_version` d'une carte à onglets n'affiche pas la version des cartes qu'elle contient : chaque carte a sa propre option.
 
 ## 💻 Développement
 
