@@ -1,4 +1,4 @@
-/*! ha-pronote-evolution-card v0.2.7 - bundle généré par scripts/build.mjs, ne pas modifier à la main */
+/*! ha-pronote-evolution-card v0.2.8 - bundle généré par scripts/build.mjs, ne pas modifier à la main */
 
 /* ===== pronote-evolution-absences-retards-card.js ===== */
 (() => {
